@@ -1127,6 +1127,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="speaker mapを読み込み、実名付きMarkdownを出力する",
     )
+    mode.add_argument(
+        "--annotate-speaker-matches",
+        type=Path,
+        help="merged JSONとspeaker mapへchunk間speaker matching候補を追記する",
+    )
+    parser.add_argument(
+        "--suggest-speaker-matches",
+        action="store_true",
+        help="speaker map雛形の出力後にchunk間speaker matching候補を追記する",
+    )
+    parser.add_argument(
+        "--speaker-auto-threshold", type=float, default=0.75,
+        help="speaker matchingの自動記入しきい値（既定: 0.75）",
+    )
+    parser.add_argument(
+        "--speaker-suggest-threshold", type=float, default=0.60,
+        help="speaker matchingの候補表示しきい値（既定: 0.60）",
+    )
+    parser.add_argument(
+        "--speaker-auto-margin", type=float, default=0.10,
+        help="speaker matchingの自動記入に必要な1位と2位の差（既定: 0.10）",
+    )
     args = parser.parse_args(raw_arguments)
     target_was_explicit = any(
         item == "--target-size-mb" or item.startswith("--target-size-mb=")
@@ -1136,6 +1158,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--target-size-mb は --auto-split と一緒に指定してください。")
     if not args.auto_split and args.split_only:
         parser.error("--split-only は --auto-split と一緒に指定してください。")
+    threshold_was_explicit = any(
+        item in ("--speaker-auto-threshold", "--speaker-suggest-threshold", "--speaker-auto-margin")
+        or item.startswith("--speaker-auto-threshold=")
+        or item.startswith("--speaker-suggest-threshold=")
+        or item.startswith("--speaker-auto-margin=")
+        for item in raw_arguments
+    )
+    if args.suggest_speaker_matches and not args.export_speakers:
+        parser.error("--suggest-speaker-matches は --export-speakers と一緒に指定してください。")
+    if threshold_was_explicit and not (
+        args.suggest_speaker_matches or args.annotate_speaker_matches is not None
+    ):
+        parser.error(
+            "--speaker-auto-threshold / --speaker-suggest-threshold / --speaker-auto-margin は "
+            "--suggest-speaker-matches または --annotate-speaker-matches と一緒に指定してください。"
+        )
+    if args.speaker_suggest_threshold >= args.speaker_auto_threshold:
+        parser.error("--speaker-suggest-threshold は --speaker-auto-threshold 未満にしてください。")
+    if not 0.0 <= args.speaker_auto_margin <= 1.0:
+        parser.error("--speaker-auto-margin は 0.0 以上 1.0 以下にしてください。")
     return args
 
 
@@ -1147,6 +1189,23 @@ def main(argv: list[str] | None = None) -> int:
             speakers_path = export_speakers(
                 args.input_file, payload, output_dir=args.output_dir
             )
+            if args.suggest_speaker_matches:
+                if not args.input_file.name.endswith(".merged.json"):
+                    raise TranscriptionError(
+                        "--suggest-speaker-matches は .merged.json を入力に指定してください。"
+                    )
+                manifest_path = args.input_file.parent / f"{raw_json_stem(args.input_file)}.manifest.json"
+                if not manifest_path.is_file():
+                    raise TranscriptionError(
+                        f"chunk比較に必要なmanifestが見つかりません: {manifest_path}"
+                    )
+                from speaker_matching import annotate_speaker_matches
+                annotate_speaker_matches(
+                    args.input_file, speakers_path, manifest_path,
+                    args.speaker_auto_threshold, args.speaker_suggest_threshold,
+                    args.speaker_auto_margin,
+                    error_class=TranscriptionError, require_ffmpeg_fn=require_ffmpeg,
+                )
             print(f"話者マッピング: {speakers_path}")
             return 0
         if args.speaker_map is not None:
@@ -1156,6 +1215,25 @@ def main(argv: list[str] | None = None) -> int:
                 args.input_file, payload, speaker_map, output_dir=args.output_dir
             )
             print(f"実名付きMarkdown: {markdown_path}")
+            return 0
+        if args.annotate_speaker_matches is not None:
+            if not args.input_file.name.endswith(".merged.json"):
+                raise TranscriptionError(
+                    "--annotate-speaker-matches は .merged.json を入力に指定してください。"
+                )
+            manifest_path = args.input_file.parent / f"{raw_json_stem(args.input_file)}.manifest.json"
+            if not manifest_path.is_file():
+                raise TranscriptionError(
+                    f"chunk比較に必要なmanifestが見つかりません: {manifest_path}"
+                )
+            from speaker_matching import annotate_speaker_matches
+            annotate_speaker_matches(
+                args.input_file, args.annotate_speaker_matches, manifest_path,
+                args.speaker_auto_threshold, args.speaker_suggest_threshold,
+                args.speaker_auto_margin,
+                error_class=TranscriptionError, require_ffmpeg_fn=require_ffmpeg,
+            )
+            print(f"話者マッピング: {args.annotate_speaker_matches}")
             return 0
 
         validate_input(args.input_file, allow_oversize=args.auto_split)

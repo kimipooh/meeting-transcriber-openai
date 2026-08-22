@@ -125,11 +125,12 @@ git diff --check
 
 ## Scope discipline
 
+chunk間speaker matching assistance（`--suggest-speaker-matches` / `--annotate-speaker-matches`）は、本人認証ではなくローカルembeddingのみを使う確認補助として許可する。auto assignmentは必ずmapping valueへ名前を書き込み、`# speaker-auto:` だけを残して空欄にしてはいけない。referenceにはhuman-confirmedなspeakerだけを使い、auto-assigned speakerをreferenceやpeer候補として再利用しない。短segmentを連結する場合は同一chunk・同一speakerの各区間を個別に抽出してから連結し、別話者の音声を混入させない。外部speaker recognition APIとspeakerの自動実名推定は引き続き禁止する。
+
 関連修正のついでに未実装機能を追加しないでください。特に次は別タスクとして扱います。
 
 - `ffmpeg` による再エンコードや音声変換
 - overlapや無音境界を使った分割
-- chunk間speakerの自動同定
 - LLMによる議事録・要約生成
 - GUI
 - speakerの自動実名推定
