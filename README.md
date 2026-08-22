@@ -1,4 +1,4 @@
-# Meeting Transcriber with OpenAI
+﻿# Meeting Transcriber with OpenAI
 
 ## Overview
 

@@ -1,10 +1,10 @@
-# 会議音声文字起こしツール（OpenAI利用）
+﻿# 会議音声文字起こしツール（OpenAI利用）
 
 ## 概要
 
 Microsoft Azure / Microsoft Foundry 上にデプロイした `gpt-4o-transcribe-diarize` を利用し、日本語の会議音声を話者分離付きで文字起こしするPython CLIです。Microsoft Azure / Microsoft Foundryを使うことで、後払いが可能になります。Azure APIの応答をraw JSONとして保存し、話者IDとタイムスタンプを含むMarkdownを生成します。25MBを超える音声は、明示的に `--auto-split` を指定するとchunk化し、成功済みchunkを再利用しながら統合できます。話者IDと実名の対応は人が確認し、独立したspeaker mapを使って実名付きMarkdownを後処理で生成できます。
 
-実環境では、モデルバージョン `2025-10-15`、デプロイ種別 `GlobalStandard`、`*.services.ai.azure.com` 形式のEndpointを使い、`diarized_json`、speaker情報、タイムスタンプの取得まで確認済みです。
+実環境では、モデルバージョン `2025-10-15`、デプロイ種別 `GlobalStandard`、`*.services.ai.azure.com` 形式のエンドポイントを使い、`diarized_json`、speaker情報、タイムスタンプの取得まで確認済みです。
 
 ## 設計方針
 
@@ -39,11 +39,11 @@ API調査の根拠と技術判断は `docs/research/` に記録し、このREADM
 
 - Azure / Microsoft Foundryの利用環境
 - `gpt-4o-transcribe-diarize` のデプロイ
-- FoundryのEndpoint
-- API key
-- Deployment name
+- Foundryのエンドポイント
+- APIキー
+- デプロイメント名
 
-現行実装は、次のREST APIをAPI key認証で呼び出します。
+現行実装は、次のREST APIをAPIキー認証で呼び出します。
 
 ```text
 POST {endpoint}/openai/deployments/{deployment}/audio/transcriptions
@@ -83,7 +83,7 @@ AZURE_FOUNDRY_API_KEY=
 AZURE_FOUNDRY_DEPLOYMENT=
 ```
 
-Endpointは `https://<resource-host>` 形式で指定し、パスやクエリは含めません。
+エンドポイントは `https://<resource-host>` 形式で指定し、パスやクエリは含めません。
 
 Microsoft Azureを初めて設定する場合は、
 [docs/setup/azure-setup-ja.md](docs/setup/azure-setup-ja.md)
@@ -141,7 +141,7 @@ chunk音声とchunk raw JSONは自動削除されません。`meeting.merged.jso
 
 ### 実測コストの目安
 
-2026年8月21日時点の実測では、約2時間7分32秒の会議音声を `gpt-4o-transcribe-diarize` で話者分離付き文字起こしした後、Azure Cost Analysisで累積約229円が確認されました。その前に実施したテストは約2分程度のため、この金額の大部分は長時間音声処理によるものと考えられますが、単一ジョブの厳密な確定料金ではありません。単純換算では約108円/音声時間となり、2026年8月21日時点では、粗い予算目安として1音声時間あたり約100〜110円程度と考えられます。実際の料金は、Azureの価格、為替、リージョン、deployment、モデル提供条件等によって変動するため、Azure PortalのCost Analysisで確認してください。
+2026年8月21日時点の実測では、約2時間7分32秒の会議音声を `gpt-4o-transcribe-diarize` で話者分離付き文字起こしした後、Azure Cost Analysisで累積約229円が確認されました。その前に実施したテストは約2分程度のため、この金額の大部分は長時間音声処理によるものと考えられますが、単一ジョブの厳密な確定料金ではありません。単純換算では約108円/音声時間となり、2026年8月21日時点では、おおよその費用の目安として1音声時間あたり約100〜110円程度と考えられます。実際の料金は、Azureの価格、為替、リージョン、デプロイメント、モデル提供条件等によって変動するため、Azure PortalのCost Analysisで確認してください。
 
 ## 出力
 
@@ -253,7 +253,7 @@ ffmpeg -i meeting.m4a \
 - 話者名を自動で実名推定しません。speaker IDと人物の対応は人が音声と結果を確認してください。
 - APIの文字起こしや話者分離には誤認識がありえます。重要な内容は原音声と照合してください。
 - 再処理・監査に備えてraw JSONを保存することを推奨します。
-- API keyと実値を含む `.env` はGit管理しないでください。
+- APIキーと実値を含む `.env` はGit管理しないでください。
 - `--export-speakers` と `--speaker-map` は同時に指定できません。
 
 ## 開発・テスト
@@ -267,7 +267,7 @@ git diff --check
 
 開発上の規約（アーキテクチャ不変条件、エンコーディング規則、スコープの方針など）は `AGENTS.md` を参照してください。
 
-## 秘密情報
+## 認証情報の取り扱い
 
 実際のAzure認証情報をコミットしないでください。`AZURE_FOUNDRY_ENDPOINT` / `AZURE_FOUNDRY_API_KEY` / `AZURE_FOUNDRY_DEPLOYMENT` はローカルの `.env`（`.gitignore` で除外済み）にのみ設定し、`.env.example` をテンプレートとして使用してください。本CLIは認証情報の値をログや出力に含めません。
 

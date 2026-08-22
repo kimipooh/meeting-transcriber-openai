@@ -94,7 +94,7 @@ APIレスポンス構造を過度に決め打ちせず、生JSONの保存と現�
 - 個人メールアドレス
 - `docs/research/api-info.pdf`
 
-認証情報をコードへ埋め込まず、ログやエラーメッセージにも出力しないでください。`.gitignore` の `.env` と `docs/research/api-info.pdf` の除外を維持し、秘密情報を含むファイルを強制追加しないでください。
+認証情報をコードへ埋め込まず、ログやエラーメッセージにも出力しないでください。`.gitignore` の `.env` と `docs/research/api-info.pdf` の除外を維持し、APIキーや認証情報を含むファイルを強制追加しないでください。
 
 ## Testing
 
