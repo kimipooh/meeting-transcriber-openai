@@ -1,5 +1,7 @@
 ﻿# Meeting Transcriber with OpenAI
 
+[日本語](README-ja.md)
+
 This Python CLI transcribes Japanese meeting audio with speaker diarization through `gpt-4o-transcribe-diarize` on Microsoft Azure / Microsoft Foundry.
 
 It can use Azure Pay-As-You-Go billing, so operation can be charged according to usage. Depending on the Azure agreement, charges are invoiced monthly, allowing use without making a prepaid-credit model mandatory.

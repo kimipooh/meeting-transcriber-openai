@@ -1,5 +1,7 @@
 ﻿# 会議音声文字起こしツール（OpenAI利用）
 
+[English](README.md)
+
 Microsoft Azure / Microsoft Foundry 上の `gpt-4o-transcribe-diarize` を利用し、日本語会議音声を話者分離付きで文字起こしする Python CLI です。
 
 Azure の従量課金（Pay-As-You-Go）を利用でき、利用量に応じた課金で運用できます。契約形態に応じて Azure の利用料金は月次請求となるため、前払いクレジット方式を必須とせず利用できます。
