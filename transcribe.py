@@ -4,8 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import math
 import os
+import shutil
+import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -17,8 +23,12 @@ from dotenv import load_dotenv
 API_VERSION = "2025-04-01-preview"
 MODEL = "gpt-4o-transcribe-diarize"
 MAX_FILE_SIZE = 25 * 1024 * 1024
+TARGET_SIZE_BYTES = 20 * 1024 * 1024
+MIN_CHUNK_SECONDS = 60
+MAX_CHUNK_SECONDS = 1800
+MAX_SPLIT_ATTEMPTS = 3
+MANIFEST_SCHEMA_VERSION = 1
 PROJECT_ROOT = Path(__file__).resolve().parent
-OUTPUT_DIR = PROJECT_ROOT / "output"
 REQUIRED_ENV_VARS = (
     "AZURE_FOUNDRY_ENDPOINT",
     "AZURE_FOUNDRY_API_KEY",
@@ -41,12 +51,28 @@ def format_timestamp(seconds: int | float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
-def output_paths(input_path: Path) -> tuple[Path, Path]:
+def output_paths(input_path: Path, output_dir: Path | None = None) -> tuple[Path, Path]:
     """Return raw JSON and Markdown output paths for an input file."""
+    destination = output_dir if output_dir is not None else Path.cwd()
     return (
-        OUTPUT_DIR / f"{input_path.stem}.raw.json",
-        OUTPUT_DIR / f"{input_path.stem}.transcript.md",
+        destination / f"{input_path.stem}.raw.json",
+        destination / f"{input_path.stem}.transcript.md",
     )
+
+
+def raw_json_stem(input_path: Path) -> str:
+    """Return the source stem, removing a conventional JSON suffix."""
+    for suffix in (".raw.json", ".merged.json"):
+        if input_path.name.endswith(suffix):
+            return input_path.name[: -len(suffix)]
+    return input_path.stem
+
+
+def derived_output_path(
+    input_path: Path, suffix: str, output_dir: Path | None
+) -> Path:
+    destination = output_dir if output_dir is not None else Path.cwd()
+    return destination / f"{raw_json_stem(input_path)}{suffix}"
 
 
 def load_config() -> dict[str, str]:
@@ -72,13 +98,15 @@ def load_config() -> dict[str, str]:
     return config
 
 
-def validate_input(input_path: Path) -> None:
+def validate_input(input_path: Path, allow_oversize: bool = False) -> None:
     if not input_path.is_file():
         raise TranscriptionError(f"入力ファイルが見つかりません: {input_path}")
     size = input_path.stat().st_size
-    if size > MAX_FILE_SIZE:
+    if size > MAX_FILE_SIZE and not allow_oversize:
         raise TranscriptionError(
-            f"入力ファイルが25MB上限を超えています ({size} bytes)。分割処理は未実装です。"
+            f"入力ファイルが25MB上限を超えています ({size} bytes)。\n"
+            "長時間音声を分割して処理するには --auto-split を指定してください。\n"
+            "（分割にはffmpeg / ffprobeが必要です）"
         )
 
 
@@ -90,8 +118,10 @@ def build_url(endpoint: str, deployment: str) -> str:
     )
 
 
-def redact(text: str, secret: str, endpoint: str) -> str:
+def redact(text: str, secret: str, endpoint: str, deployment: str = "") -> str:
     safe_text = text.replace(secret, "***") if secret else text
+    if deployment:
+        safe_text = safe_text.replace(deployment, "***")
     return safe_text.replace(endpoint.rstrip("/"), "<AZURE_FOUNDRY_ENDPOINT>")
 
 
@@ -110,13 +140,13 @@ def azure_error_message(response: requests.Response) -> str:
 
 
 def raise_for_http_error(
-    response: requests.Response, api_key: str, endpoint: str
+    response: requests.Response, api_key: str, endpoint: str, deployment: str = ""
 ) -> None:
     if response.status_code < 400:
         return
 
     status = response.status_code
-    detail = redact(azure_error_message(response), api_key, endpoint)
+    detail = redact(azure_error_message(response), api_key, endpoint, deployment)
     if status in (401, 403):
         guidance = "認証ヘッダー api-key とAPIキーの権限を確認してください。"
     elif status == 404:
@@ -132,6 +162,362 @@ def raise_for_http_error(
     else:
         guidance = "Azure側のサービス状態を確認し、時間を置いて再試行してください。"
     raise TranscriptionError(f"HTTP {status}: {detail}\n確認事項: {guidance}")
+
+
+def now_iso8601() -> str:
+    """Return a timezone-aware ISO 8601 timestamp."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def sha256_file(path: Path) -> str:
+    """Calculate a file SHA-256 digest without loading it all into memory."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as source_file:
+            for block in iter(lambda: source_file.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError as exc:
+        raise TranscriptionError(f"ファイルのSHA-256計算に失敗しました: {path}: {exc}") from exc
+    return digest.hexdigest()
+
+
+def require_ffmpeg() -> None:
+    """Require both ffmpeg and ffprobe for the long-audio path."""
+    missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
+    if missing:
+        raise TranscriptionError(
+            "長時間音声の分割に必要なコマンドが見つかりません: "
+            + ", ".join(missing)
+            + "。ffmpeg / ffprobeをインストールしてください。"
+        )
+
+
+def probe_duration(path: Path) -> float:
+    """Read media duration with ffprobe."""
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(path),
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        duration = float(result.stdout.strip()) if result.returncode == 0 else 0.0
+    except (OSError, ValueError) as exc:
+        raise TranscriptionError(
+            f"ffprobeでdurationを取得できません: {path}。"
+            "手動で事前分割してください。"
+        ) from exc
+    if result.returncode != 0 or not math.isfinite(duration) or duration <= 0:
+        detail = result.stderr.strip()[-2000:]
+        suffix = f"\nffprobe: {detail}" if detail else ""
+        raise TranscriptionError(
+            f"ffprobeでdurationを取得できません: {path}。"
+            f"手動で事前分割してください。{suffix}"
+        )
+    return duration
+
+
+def plan_chunk_seconds(
+    size_bytes: int, duration_seconds: float, target_size_bytes: int
+) -> int:
+    """Plan a time-based chunk length from the effective bytes per second."""
+    if duration_seconds <= 0:
+        raise TranscriptionError("duration_secondsは0より大きい値が必要です。")
+    bytes_per_second = size_bytes / duration_seconds
+    if bytes_per_second <= 0:
+        raise TranscriptionError("入力ファイルサイズが不正です。")
+    planned = math.floor(target_size_bytes / bytes_per_second)
+    return max(MIN_CHUNK_SECONDS, min(MAX_CHUNK_SECONDS, planned))
+
+
+def _chunk_pattern(chunk_dir: Path, stem: str, ext: str) -> Path:
+    return chunk_dir / f"{stem}.c%03d{ext}"
+
+
+def _remove_existing_chunks(chunk_dir: Path, stem: str, ext: str) -> None:
+    for path in chunk_dir.glob(f"{stem}.c[0-9][0-9][0-9]{ext}"):
+        if path.is_file():
+            path.unlink()
+
+
+def _run_split_audio(
+    source: Path, chunk_dir: Path, stem: str, ext: str, chunk_seconds: int
+) -> tuple[list[Path], list[str]]:
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    _remove_existing_chunks(chunk_dir, stem, ext)
+    pattern = _chunk_pattern(chunk_dir, stem, ext)
+    base_command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-i",
+        str(source),
+        "-f",
+        "segment",
+        "-segment_time",
+        str(chunk_seconds),
+    ]
+    command = [
+        *base_command,
+        "-segment_start_number",
+        "1",
+        "-reset_timestamps",
+        "1",
+        "-c",
+        "copy",
+        str(pattern),
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise TranscriptionError(f"ffmpegの実行に失敗しました: {exc}") from exc
+
+    stderr_lower = result.stderr.lower()
+    start_number_rejected = result.returncode != 0 and (
+        "segment_start_number" in stderr_lower
+        and ("not found" in stderr_lower or "unrecognized" in stderr_lower)
+    )
+    if start_number_rejected:
+        _remove_existing_chunks(chunk_dir, stem, ext)
+        command = [
+            *base_command,
+            "-reset_timestamps",
+            "1",
+            "-c",
+            "copy",
+            str(pattern),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            zero_based = sorted(
+                chunk_dir.glob(f"{stem}.c[0-9][0-9][0-9]{ext}"), reverse=True
+            )
+            for old_path in zero_based:
+                number_text = old_path.name[len(stem) + 2 : len(stem) + 5]
+                new_number = int(number_text) + 1
+                old_path.rename(chunk_dir / f"{stem}.c{new_number:03d}{ext}")
+
+    if result.returncode != 0:
+        detail = result.stderr.strip()[-2000:] or "ffmpegから詳細が返されませんでした。"
+        raise TranscriptionError(
+            f"ffmpegによる分割に失敗しました: {detail}\n"
+            "-c copyが入力形式に対応していない可能性があります。"
+            "音声を手動で事前変換または分割してください。"
+        )
+
+    chunks = sorted(chunk_dir.glob(f"{stem}.c[0-9][0-9][0-9]{ext}"))
+    if not chunks:
+        raise TranscriptionError(
+            "ffmpegは成功しましたがchunkが生成されませんでした。"
+            "手動で事前分割してください。"
+        )
+    return chunks, command
+
+
+def split_audio(
+    source: Path, chunk_dir: Path, stem: str, ext: str, chunk_seconds: int
+) -> list[Path]:
+    """Split audio with ffmpeg stream copy and return one-based chunk paths."""
+    chunks, _ = _run_split_audio(source, chunk_dir, stem, ext, chunk_seconds)
+    return chunks
+
+
+def save_manifest(manifest_path: Path, manifest: dict[str, Any]) -> None:
+    """Atomically save a UTF-8 JSON manifest without a BOM."""
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest["updated_at"] = now_iso8601()
+    temporary_path = manifest_path.with_name(manifest_path.name + ".tmp")
+    try:
+        temporary_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, manifest_path)
+    except OSError as exc:
+        raise TranscriptionError(f"manifestの保存に失敗しました: {manifest_path}: {exc}") from exc
+
+
+def load_manifest(manifest_path: Path) -> dict[str, Any]:
+    """Load a manifest without deleting a corrupt file."""
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise TranscriptionError(
+            f"manifestの解析に失敗しました: {manifest_path}: {exc}。"
+            "内容を確認し、必要に応じて手動で削除または退避してください。"
+        ) from exc
+    if not isinstance(manifest, dict):
+        raise TranscriptionError(
+            f"manifestの形式が不正です: {manifest_path}。"
+            "内容を確認し、必要に応じて手動で削除または退避してください。"
+        )
+    return manifest
+
+
+def acquire_lock(lock_path: Path) -> None:
+    """Acquire an exclusive manifest lock."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError as exc:
+        absolute_path = lock_path.resolve()
+        raise TranscriptionError(
+            "別プロセスが処理中の可能性があります。"
+            f"実行中でないことを確認後、このロックファイルを削除してください: {absolute_path}"
+        ) from exc
+    try:
+        os.write(
+            descriptor,
+            f"pid={os.getpid()}\nstarted_at={now_iso8601()}\n".encode("utf-8"),
+        )
+    finally:
+        os.close(descriptor)
+
+
+def release_lock(lock_path: Path) -> None:
+    """Release a lock previously acquired by this process."""
+    try:
+        lock_path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise TranscriptionError(f"ロックファイルを削除できません: {lock_path}: {exc}") from exc
+
+
+def _relative_command(command: list[str], manifest_dir: Path) -> list[str]:
+    relative = list(command)
+    try:
+        input_index = relative.index("-i") + 1
+        relative[input_index] = os.path.relpath(
+            Path(relative[input_index]).resolve(), manifest_dir.resolve()
+        )
+        relative[-1] = os.path.relpath(
+            Path(relative[-1]).resolve(), manifest_dir.resolve()
+        )
+    except (ValueError, IndexError):
+        pass
+    return relative
+
+
+def build_chunks(source: Path, output_dir: Path, target_size_bytes: int) -> dict[str, Any]:
+    """Split a long source and return a new pending manifest."""
+    require_ffmpeg()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    duration = probe_duration(source)
+    source_size = source.stat().st_size
+    source_sha256 = sha256_file(source)
+    stem = source.stem
+    ext = source.suffix
+    chunk_dir = output_dir / f"{stem}.chunks"
+    effective_target = target_size_bytes
+    chunks: list[Path] = []
+    command: list[str] = []
+    chunk_seconds = 0
+    successful_attempt = 0
+    for attempt in range(1, MAX_SPLIT_ATTEMPTS + 1):
+        chunk_seconds = plan_chunk_seconds(source_size, duration, effective_target)
+        chunks, command = _run_split_audio(
+            source, chunk_dir, stem, ext, chunk_seconds
+        )
+        if all(path.stat().st_size <= MAX_FILE_SIZE for path in chunks):
+            successful_attempt = attempt
+            break
+        effective_target = int(effective_target * 0.8)
+    else:
+        raise TranscriptionError(
+            f"{MAX_SPLIT_ATTEMPTS}回分割しても25MBを超えるchunkが残りました。"
+            "音声を手動で事前変換または分割してください。"
+        )
+
+    chunk_entries: list[dict[str, Any]] = []
+    offset = 0.0
+    for index, audio_path in enumerate(chunks, start=1):
+        chunk_id = f"c{index:03d}"
+        chunk_duration = probe_duration(audio_path)
+        raw_path = chunk_dir / f"{stem}.{chunk_id}.raw.json"
+        chunk_entries.append(
+            {
+                "index": index,
+                "id": chunk_id,
+                "speaker_namespace": chunk_id,
+                "audio_path": os.path.relpath(audio_path, output_dir),
+                "audio_sha256": sha256_file(audio_path),
+                "audio_size_bytes": audio_path.stat().st_size,
+                "offset_seconds": offset,
+                "duration_seconds": chunk_duration,
+                "status": "pending",
+                "raw_json_path": os.path.relpath(raw_path, output_dir),
+                "started_at": None,
+                "completed_at": None,
+                "attempts": 0,
+                "error": None,
+            }
+        )
+        offset += chunk_duration
+
+    timestamp = now_iso8601()
+    return {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "tool": "transcribe.py",
+        "created_at": timestamp,
+        "updated_at": timestamp,
+        "source": {
+            "name": source.name,
+            "size_bytes": source_size,
+            "sha256": source_sha256,
+            "duration_seconds": duration,
+        },
+        "split": {
+            "mode": "time",
+            "codec": "copy",
+            "target_size_bytes": effective_target,
+            "max_size_bytes": MAX_FILE_SIZE,
+            "chunk_seconds": chunk_seconds,
+            "attempt": successful_attempt,
+            "chunk_dir": os.path.relpath(chunk_dir, output_dir),
+            "command": _relative_command(command, output_dir),
+        },
+        "api": {
+            "model": MODEL,
+            "api_version": API_VERSION,
+            "language": "ja",
+            "response_format": "diarized_json",
+            "chunking_strategy": "auto",
+        },
+        "chunks": chunk_entries,
+    }
+
+
+def is_chunk_reusable(
+    manifest_dir: Path,
+    source_sha256: str,
+    manifest: dict[str, Any],
+    chunk: dict[str, Any],
+) -> bool:
+    """Return whether a completed chunk can safely be reused."""
+    reusable = chunk.get("status") == "done"
+    reusable = reusable and manifest.get("source", {}).get("sha256") == source_sha256
+    if reusable:
+        raw_path = manifest_dir / str(chunk.get("raw_json_path", ""))
+        try:
+            json.loads(raw_path.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            reusable = False
+    if reusable:
+        audio_path = manifest_dir / str(chunk.get("audio_path", ""))
+        reusable = audio_path.is_file() and sha256_file(audio_path) == chunk.get(
+            "audio_sha256"
+        )
+    if not reusable:
+        chunk["status"] = "pending"
+    return reusable
 
 
 def find_segments(payload: Any) -> list[dict[str, Any]] | None:
@@ -171,7 +557,9 @@ def transcript_text(payload: Any) -> str:
     return ""
 
 
-def markdown_from_response(payload: Any, source_name: str) -> str:
+def markdown_from_response(
+    payload: Any, source_name: str, speaker_map: dict[str, str] | None = None
+) -> str:
     lines = ["# Transcript", "", f"Source: {source_name}", ""]
     segments = find_segments(payload)
     if segments:
@@ -183,8 +571,14 @@ def markdown_from_response(payload: Any, source_name: str) -> str:
             speaker = first_value(
                 segment, ("speaker", "speaker_id", "speaker_label", "label"), "Unknown"
             )
+            speaker_id = str(speaker)
+            display_name = (
+                speaker_map.get(speaker_id, "") or speaker_id
+                if speaker_map is not None
+                else speaker_id
+            )
             lines.extend(
-                [f"## {format_timestamp(start)} {speaker}", "", text.strip(), ""]
+                [f"## {format_timestamp(start)} {display_name}", "", text.strip(), ""]
             )
     else:
         lines.extend(
@@ -198,7 +592,140 @@ def markdown_from_response(payload: Any, source_name: str) -> str:
     return "\n".join(lines)
 
 
-def transcribe(input_path: Path, config: dict[str, str]) -> tuple[Path, Path]:
+def load_raw_json(input_path: Path) -> Any:
+    if not input_path.is_file():
+        raise TranscriptionError(f"raw JSONが見つかりません: {input_path}")
+    try:
+        return json.loads(input_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise TranscriptionError(
+            f"raw JSONの解析に失敗しました: {input_path}: {exc}"
+        ) from exc
+
+
+def speaker_ids(payload: Any) -> list[str]:
+    """Return unique speaker identifiers in their first-seen order."""
+    segments = find_segments(payload)
+    if not segments:
+        raise TranscriptionError("raw JSONにspeaker segmentが存在しません。")
+
+    speakers: list[str] = []
+    seen: set[str] = set()
+    for segment in segments:
+        speaker = first_value(
+            segment, ("speaker", "speaker_id", "speaker_label", "label"), None
+        )
+        if speaker is None or not str(speaker).strip():
+            continue
+        speaker_id = str(speaker).strip()
+        if speaker_id not in seen:
+            speakers.append(speaker_id)
+            seen.add(speaker_id)
+    if not speakers:
+        raise TranscriptionError("raw JSONにspeaker segmentが存在しません。")
+    return speakers
+
+
+def export_speakers(
+    input_path: Path, payload: Any, output_dir: Path | None = None
+) -> Path:
+    output_path = derived_output_path(input_path, ".speakers.txt", output_dir)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    speakers = speaker_ids(payload)
+    lines = ["# Speaker mapping"]
+    merge = payload.get("merge") if isinstance(payload, dict) else None
+    boundaries = merge.get("chunk_boundaries") if isinstance(merge, dict) else None
+    if input_path.name.endswith(".merged.json") and isinstance(boundaries, list):
+        ranges: dict[str, tuple[float, float]] = {}
+        starts: dict[str, float] = {}
+        ends: dict[str, float] = {}
+        for boundary in boundaries:
+            if not isinstance(boundary, dict):
+                continue
+            try:
+                at_seconds = float(boundary.get("at_seconds", 0.0))
+            except (TypeError, ValueError):
+                continue
+            from_id = str(boundary.get("from", ""))
+            to_id = str(boundary.get("to", ""))
+            starts.setdefault(from_id, 0.0 if not starts else at_seconds)
+            ends[from_id] = at_seconds
+            starts[to_id] = at_seconds
+        try:
+            total_duration = float(payload.get("duration", 0.0))
+        except (TypeError, ValueError):
+            total_duration = 0.0
+        namespaces = [speaker.split("-", 1)[0] for speaker in speakers]
+        for namespace in namespaces:
+            start = starts.get(namespace, 0.0)
+            end = ends.get(namespace, total_duration)
+            ranges[namespace] = (start, end)
+        previous_namespace: str | None = None
+        for speaker in speakers:
+            namespace = speaker.split("-", 1)[0]
+            if namespace != previous_namespace:
+                start, end = ranges.get(namespace, (0.0, total_duration))
+                lines.append(
+                    f"# {namespace} = {format_timestamp(start)} - {format_timestamp(end)}"
+                )
+                previous_namespace = namespace
+            lines.append(f"{speaker}=")
+    else:
+        lines.extend(f"{speaker}=" for speaker in speakers)
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output_path
+
+
+def load_speaker_map(map_path: Path) -> dict[str, str]:
+    if not map_path.is_file():
+        raise TranscriptionError(f"speaker mapが見つかりません: {map_path}")
+    try:
+        lines = map_path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise TranscriptionError(f"speaker mapを読み込めません: {map_path}: {exc}") from exc
+
+    speaker_map: dict[str, str] = {}
+    for line_number, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in line:
+            raise TranscriptionError(
+                f"speaker mapの{line_number}行目が不正です: '='が必要です。"
+            )
+        speaker_id, display_name = (part.strip() for part in line.split("=", 1))
+        if not speaker_id:
+            raise TranscriptionError(
+                f"speaker mapの{line_number}行目が不正です: speaker IDが空です。"
+            )
+        if speaker_id in speaker_map:
+            raise TranscriptionError(
+                f"speaker mapの{line_number}行目でspeaker IDが重複しています: {speaker_id}"
+            )
+        speaker_map[speaker_id] = display_name
+    return speaker_map
+
+
+def write_named_markdown(
+    input_path: Path,
+    payload: Any,
+    speaker_map: dict[str, str],
+    output_dir: Path | None = None,
+) -> Path:
+    speaker_ids(payload)
+    output_path = derived_output_path(input_path, ".transcript.named.md", output_dir)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        markdown_from_response(payload, input_path.name, speaker_map),
+        encoding="utf-8-sig",
+    )
+    return output_path
+
+
+def post_transcription(
+    input_path: Path, config: dict[str, str]
+) -> tuple[bytes, Any]:
+    """POST one audio file and return the exact body bytes plus parsed JSON."""
     url = build_url(
         config["AZURE_FOUNDRY_ENDPOINT"], config["AZURE_FOUNDRY_DEPLOYMENT"]
     )
@@ -207,6 +734,7 @@ def transcribe(input_path: Path, config: dict[str, str]) -> tuple[Path, Path]:
         "model": MODEL,
         "language": "ja",
         "response_format": "diarized_json",
+        "chunking_strategy": "auto",
     }
 
     try:
@@ -223,6 +751,7 @@ def transcribe(input_path: Path, config: dict[str, str]) -> tuple[Path, Path]:
             str(exc),
             config["AZURE_FOUNDRY_API_KEY"],
             config["AZURE_FOUNDRY_ENDPOINT"],
+            config["AZURE_FOUNDRY_DEPLOYMENT"],
         )
         raise TranscriptionError(
             f"Azureへの接続に失敗しました: {detail}\n"
@@ -233,6 +762,7 @@ def transcribe(input_path: Path, config: dict[str, str]) -> tuple[Path, Path]:
         response,
         config["AZURE_FOUNDRY_API_KEY"],
         config["AZURE_FOUNDRY_ENDPOINT"],
+        config["AZURE_FOUNDRY_DEPLOYMENT"],
     )
     try:
         payload = response.json()
@@ -240,30 +770,421 @@ def transcribe(input_path: Path, config: dict[str, str]) -> tuple[Path, Path]:
         raise TranscriptionError(
             f"HTTP {response.status_code} は成功しましたが、レスポンスをJSONとして解析できません。"
         ) from exc
+    return response.content, payload
 
-    raw_path, markdown_path = output_paths(input_path)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    raw_path.write_bytes(response.content)
+
+def _as_float(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def merge_chunk_results(
+    manifest: dict[str, Any], manifest_dir: Path
+) -> dict[str, Any]:
+    """Merge immutable chunk raw responses into an absolute-time payload."""
+    chunks = sorted(manifest.get("chunks", []), key=lambda item: item["index"])
+    if not chunks or any(chunk.get("status") != "done" for chunk in chunks):
+        raise TranscriptionError("全chunkがdoneになっていないため統合できません。")
+
+    texts: list[str] = []
+    merged_segments: list[dict[str, Any]] = []
+    per_chunk_usage: list[dict[str, Any]] = []
+    total_tokens: int | float = 0
+    chunks_without_segments: list[str] = []
+    for chunk in chunks:
+        chunk_id = str(chunk["id"])
+        raw_path = manifest_dir / str(chunk["raw_json_path"])
+        payload = load_raw_json(raw_path)
+        texts.append(transcript_text(payload))
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        per_chunk_usage.append({"chunk_id": chunk_id, "usage": usage})
+        if isinstance(usage, dict):
+            token_count = usage.get("total_tokens")
+            if isinstance(token_count, (int, float)) and not isinstance(
+                token_count, bool
+            ):
+                total_tokens += token_count
+
+        segments = find_segments(payload)
+        if not segments:
+            chunks_without_segments.append(chunk_id)
+            continue
+        offset = _as_float(chunk.get("offset_seconds"))
+        for segment in segments:
+            original_start = first_value(
+                segment, ("start", "start_time", "start_seconds"), 0.0
+            )
+            original_end = first_value(
+                segment, ("end", "end_time", "end_seconds"), 0.0
+            )
+            original_speaker = first_value(
+                segment,
+                ("speaker", "speaker_id", "speaker_label", "label"),
+                "Unknown",
+            )
+            original_id = segment.get("id", "")
+            merged_segment = dict(segment)
+            merged_segment.update(
+                {
+                    "start": offset + _as_float(original_start),
+                    "end": offset + _as_float(original_end),
+                    "speaker": f"{chunk_id}-{original_speaker}",
+                    "id": f"{chunk_id}-{original_id}",
+                    "chunk_index": chunk["index"],
+                    "chunk_id": chunk_id,
+                    "chunk_speaker": original_speaker,
+                    "chunk_start": original_start,
+                    "chunk_end": original_end,
+                }
+            )
+            merged_segments.append(merged_segment)
+
+    merged_segments.sort(key=lambda segment: _as_float(segment.get("start")))
+    boundaries = [
+        {
+            "from": previous["id"],
+            "to": current["id"],
+            "at_seconds": current["offset_seconds"],
+        }
+        for previous, current in zip(chunks, chunks[1:])
+    ]
+    source = manifest.get("source", {})
+    merge_metadata: dict[str, Any] = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "generated_at": now_iso8601(),
+        "source_name": source.get("name", ""),
+        "manifest": f"{Path(str(source.get('name', ''))).stem}.manifest.json",
+        "chunk_count": len(chunks),
+        "speaker_namespacing": True,
+        "chunk_boundaries": boundaries,
+    }
+    if chunks_without_segments:
+        merge_metadata["chunks_without_segments"] = chunks_without_segments
+    return {
+        "text": "\n".join(texts),
+        "task": "transcribe",
+        "duration": source.get("duration_seconds"),
+        "segments": merged_segments,
+        "usage": {
+            "type": "aggregated",
+            "total_tokens": total_tokens,
+            "per_chunk": per_chunk_usage,
+        },
+        "merge": merge_metadata,
+    }
+
+
+def markdown_with_chunk_boundaries(payload: dict[str, Any], source_name: str) -> str:
+    """Render with the existing formatter and insert chronological boundaries."""
+    base_markdown = markdown_from_response(payload, source_name)
+    segments = find_segments(payload)
+    merge = payload.get("merge")
+    boundaries = merge.get("chunk_boundaries", []) if isinstance(merge, dict) else []
+    chunks_without_segments = (
+        merge.get("chunks_without_segments", []) if isinstance(merge, dict) else []
+    )
+    valid_boundaries = [
+        boundary
+        for boundary in boundaries
+        if isinstance(boundary, dict) and "at_seconds" in boundary
+    ]
+    if not valid_boundaries:
+        return base_markdown
+    if not segments:
+        comments = [
+            f"<!-- chunk boundary: {item.get('from')} -> {item.get('to')} @ "
+            f"{format_timestamp(item.get('at_seconds', 0))} -->"
+            for item in valid_boundaries
+        ]
+        return base_markdown + "\n" + "\n".join(comments) + "\n"
+
+    rendered_segments: list[dict[str, Any]] = []
+    for segment in segments:
+        text = first_value(segment, ("text", "transcript", "content"), "")
+        if isinstance(text, str) and text.strip():
+            rendered_segments.append(segment)
+    if not rendered_segments:
+        return base_markdown
+
+    lines = ["# Transcript", "", f"Source: {source_name}", ""]
+    if chunks_without_segments:
+        chunk_list = ", ".join(str(item) for item in chunks_without_segments)
+        lines.extend(
+            [
+                f"> 話者分離segmentを取得できないchunkがあります: {chunk_list}",
+                "",
+            ]
+        )
+    boundary_index = 0
+    for segment in rendered_segments:
+        segment_start = _as_float(
+            first_value(segment, ("start", "start_time", "start_seconds"), 0)
+        )
+        while boundary_index < len(valid_boundaries) and _as_float(
+            valid_boundaries[boundary_index].get("at_seconds")
+        ) <= segment_start:
+            boundary = valid_boundaries[boundary_index]
+            lines.extend(
+                [
+                    f"<!-- chunk boundary: {boundary.get('from')} -> {boundary.get('to')} @ "
+                    f"{format_timestamp(boundary.get('at_seconds', 0))} -->",
+                    "",
+                ]
+            )
+            boundary_index += 1
+        segment_markdown = markdown_from_response({"segments": [segment]}, source_name)
+        lines.extend(segment_markdown.splitlines()[4:])
+    while boundary_index < len(valid_boundaries):
+        boundary = valid_boundaries[boundary_index]
+        lines.extend(
+            [
+                f"<!-- chunk boundary: {boundary.get('from')} -> {boundary.get('to')} @ "
+                f"{format_timestamp(boundary.get('at_seconds', 0))} -->",
+                "",
+            ]
+        )
+        boundary_index += 1
+    return "\n".join(lines)
+
+
+def write_merged_outputs(
+    source: Path,
+    output_dir: Path,
+    manifest: dict[str, Any],
+    merged_payload: dict[str, Any],
+) -> tuple[Path, Path]:
+    """Write the merged JSON (no BOM) and transcript Markdown (with BOM)."""
+    merged_path = output_dir / f"{source.stem}.merged.json"
+    markdown_path = output_dir / f"{source.stem}.transcript.md"
+    merged_path.write_text(
+        json.dumps(merged_payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    markdown_path.write_text(
+        markdown_with_chunk_boundaries(merged_payload, source.name),
+        encoding="utf-8-sig",
+    )
+    return merged_path, markdown_path
+
+
+def transcribe(
+    input_path: Path, config: dict[str, str], output_dir: Path | None = None
+) -> tuple[Path, Path]:
+    response_bytes, payload = post_transcription(input_path, config)
+
+    raw_path, markdown_path = output_paths(input_path, output_dir)
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_path.write_bytes(response_bytes)
     markdown_path.write_text(
         markdown_from_response(payload, input_path.name), encoding="utf-8-sig"
     )
     return raw_path, markdown_path
 
 
+def process_chunks(
+    manifest_path: Path,
+    manifest: dict[str, Any],
+    source_sha256: str,
+    config: dict[str, str],
+) -> None:
+    """Sequentially transcribe pending chunks, saving state around each POST."""
+    manifest_dir = manifest_path.parent
+    chunks = sorted(manifest["chunks"], key=lambda item: item["index"])
+    total = len(chunks)
+    for chunk in chunks:
+        chunk_id = str(chunk["id"])
+        if is_chunk_reusable(manifest_dir, source_sha256, manifest, chunk):
+            print(f"[{chunk['index']}/{total}] {chunk_id} 成功済みのため再利用します。")
+            continue
+        save_manifest(manifest_path, manifest)
+        start = _as_float(chunk.get("offset_seconds"))
+        end = start + _as_float(chunk.get("duration_seconds"))
+        print(
+            f"[{chunk['index']}/{total}] {chunk_id} "
+            f"({format_timestamp(start)}-{format_timestamp(end)}) 送信中..."
+        )
+        chunk["status"] = "in_progress"
+        chunk["started_at"] = now_iso8601()
+        chunk["completed_at"] = None
+        chunk["attempts"] = int(chunk.get("attempts", 0)) + 1
+        chunk["error"] = None
+        save_manifest(manifest_path, manifest)
+        audio_path = manifest_dir / str(chunk["audio_path"])
+        raw_path = manifest_dir / str(chunk["raw_json_path"])
+        try:
+            response_bytes, _ = post_transcription(audio_path, config)
+            raw_path.parent.mkdir(parents=True, exist_ok=True)
+            raw_path.write_bytes(response_bytes)
+            chunk["status"] = "done"
+            chunk["completed_at"] = now_iso8601()
+            chunk["error"] = None
+            save_manifest(manifest_path, manifest)
+        except (TranscriptionError, OSError) as exc:
+            detail = redact(
+                str(exc),
+                config["AZURE_FOUNDRY_API_KEY"],
+                config["AZURE_FOUNDRY_ENDPOINT"],
+                config["AZURE_FOUNDRY_DEPLOYMENT"],
+            )
+            chunk["status"] = "failed"
+            chunk["completed_at"] = None
+            chunk["error"] = detail
+            save_manifest(manifest_path, manifest)
+            completed = sum(item.get("status") == "done" for item in chunks)
+            print(
+                f"成功済み: {completed}/{total} chunk。"
+                "同じコマンドで再実行すると続きから処理します。",
+                file=sys.stderr,
+            )
+            raise TranscriptionError(detail) from exc
+
+
+def print_split_summary(manifest: dict[str, Any], manifest_path: Path) -> None:
+    """Print the deterministic result of the split phase."""
+    chunks = manifest["chunks"]
+    total_duration = sum(_as_float(item.get("duration_seconds")) for item in chunks)
+    print(f"chunk数: {len(chunks)}")
+    print(f"合計時間: {format_timestamp(total_duration)} ({total_duration:.3f} seconds)")
+    print(f"chunk_seconds: {manifest['split']['chunk_seconds']}")
+    print(f"出力先: {manifest_path.parent / manifest['split']['chunk_dir']}")
+    print(f"manifest: {manifest_path}")
+
+
+def run_long_audio(
+    source: Path,
+    output_dir: Path,
+    target_size_bytes: int,
+    split_only: bool,
+    config: dict[str, str] | None,
+) -> tuple[Path, Path] | None:
+    """Run locked split/resume/transcribe/merge processing for oversized audio."""
+    require_ffmpeg()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_dir / f"{source.stem}.manifest.json"
+    lock_path = output_dir / f"{source.stem}.manifest.lock"
+    acquire_lock(lock_path)
+    try:
+        source_sha256 = sha256_file(source)
+        if manifest_path.is_file():
+            manifest = load_manifest(manifest_path)
+        else:
+            manifest = build_chunks(source, output_dir, target_size_bytes)
+            save_manifest(manifest_path, manifest)
+        if manifest.get("source", {}).get("sha256") != source_sha256:
+            manifest = build_chunks(source, output_dir, target_size_bytes)
+            save_manifest(manifest_path, manifest)
+
+        if split_only:
+            print_split_summary(manifest, manifest_path)
+            return None
+        if config is None:
+            raise TranscriptionError("API設定が読み込まれていません。")
+        process_chunks(manifest_path, manifest, source_sha256, config)
+        merged_payload = merge_chunk_results(manifest, output_dir)
+        return write_merged_outputs(source, output_dir, manifest, merged_payload)
+    finally:
+        release_lock(lock_path)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    raw_arguments = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(
         description="Azure Foundryで音声を文字起こしし、raw JSONとMarkdownを保存します。"
     )
-    parser.add_argument("audio_file", type=Path, help="25MB以下の音声ファイル")
-    return parser.parse_args(argv)
+    parser.add_argument("input_file", type=Path, help="音声ファイルまたはraw JSON")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="出力先ディレクトリ（未指定時は実行時のカレントディレクトリ）",
+    )
+    parser.add_argument(
+        "--auto-split",
+        action="store_true",
+        help="25MB超の音声をffmpegで自動分割して処理する",
+    )
+    parser.add_argument(
+        "--target-size-mb",
+        type=int,
+        default=20,
+        help="分割時の1chunkの目標サイズMB（既定: 20、--auto-split必須）",
+    )
+    parser.add_argument(
+        "--split-only",
+        action="store_true",
+        help="分割とmanifest生成のみ行いAPI送信しない（--auto-split必須）",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--export-speakers",
+        action="store_true",
+        help="raw JSONからspeaker mapの雛形を出力する",
+    )
+    mode.add_argument(
+        "--speaker-map",
+        type=Path,
+        help="speaker mapを読み込み、実名付きMarkdownを出力する",
+    )
+    args = parser.parse_args(raw_arguments)
+    target_was_explicit = any(
+        item == "--target-size-mb" or item.startswith("--target-size-mb=")
+        for item in raw_arguments
+    )
+    if not args.auto_split and target_was_explicit:
+        parser.error("--target-size-mb は --auto-split と一緒に指定してください。")
+    if not args.auto_split and args.split_only:
+        parser.error("--split-only は --auto-split と一緒に指定してください。")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
+        if args.export_speakers:
+            payload = load_raw_json(args.input_file)
+            speakers_path = export_speakers(
+                args.input_file, payload, output_dir=args.output_dir
+            )
+            print(f"話者マッピング: {speakers_path}")
+            return 0
+        if args.speaker_map is not None:
+            payload = load_raw_json(args.input_file)
+            speaker_map = load_speaker_map(args.speaker_map)
+            markdown_path = write_named_markdown(
+                args.input_file, payload, speaker_map, output_dir=args.output_dir
+            )
+            print(f"実名付きMarkdown: {markdown_path}")
+            return 0
+
+        validate_input(args.input_file, allow_oversize=args.auto_split)
+        size = args.input_file.stat().st_size
+        if args.auto_split and size > MAX_FILE_SIZE:
+            destination = args.output_dir if args.output_dir is not None else Path.cwd()
+            config = None if args.split_only else load_config()
+            result = run_long_audio(
+                args.input_file,
+                destination,
+                args.target_size_mb * 1024 * 1024,
+                args.split_only,
+                config,
+            )
+            if result is None:
+                return 0
+            merged_path, markdown_path = result
+            print(f"統合JSON: {merged_path}")
+            print(f"Markdown: {markdown_path}")
+            return 0
+        if args.auto_split:
+            print("入力ファイルは25MB以下のため分割は不要です。")
+            if args.split_only:
+                return 0
+
         config = load_config()
-        validate_input(args.audio_file)
-        raw_path, markdown_path = transcribe(args.audio_file, config)
+        raw_path, markdown_path = transcribe(
+            args.input_file, config, output_dir=args.output_dir
+        )
     except TranscriptionError as exc:
         print(f"エラー: {exc}", file=sys.stderr)
         return 1
