@@ -30,7 +30,7 @@ AZURE_FOUNDRY_DEPLOYMENT=
 
 endpoint は `https://<resource-host>` の形式とし、パスやクエリを含めません。初めて Azure を設定する場合は、[Azure の初回セットアップ詳細](setup/azure-setup-ja.md)を参照してください。
 
-この CLI は API key 認証で、`gpt-4o-transcribe-diarize`、`language=ja`、`response_format=diarized_json`、`chunking_strategy=auto` を送信します。`chunking_strategy=auto` は実 API で必要であることを確認済みです。
+既定では、この CLI は API key 認証で、`gpt-4o-transcribe-diarize`、`language=ja`、`response_format=diarized_json`、`chunking_strategy=auto` を送信します。`chunking_strategy=auto` は実 API で必要であることを確認済みです。`--model gpt-transcribe` では、話者分離固有のパラメータを使わない通常の JSON リクエストを送信し、`--language` は入力言語のヒントを選びます。
 
 ## 次へ
 

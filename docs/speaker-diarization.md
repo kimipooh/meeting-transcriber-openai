@@ -40,7 +40,7 @@ meeting.merged.json
 meeting.transcript.md
 ```
 
-The manifest keeps hashes, offsets, status, and attempt history; verified completed chunks are reused on a later run. Chunk audio and chunk raw JSON are not removed automatically. A chunk that was `in_progress` when interrupted is posted again, so at most one chunk can be billed twice.
+The manifest keeps hashes, offsets, status, attempt history, and the actual `--language` and `--model` values; verified completed chunks are reused on a later run. Resume stops with an error if the requested language or model differs from the manifest, so rerun with the same settings or a different output directory. Chunk audio and chunk raw JSON are not removed automatically. A chunk that was `in_progress` when interrupted is posted again, so at most one chunk can be billed twice.
 
 ### Observed cost estimate
 

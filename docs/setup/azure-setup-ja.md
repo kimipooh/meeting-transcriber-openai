@@ -1,10 +1,12 @@
 ﻿# Azure セットアップガイド（初回利用者向け）
 
-このガイドは、このプロジェクトを初めて使う人が、Microsoft Azure / Microsoft Foundry上に `gpt-4o-transcribe-diarize` を利用できる環境を作り、`.env` を設定して最小限の動作確認を行うまでの手順を説明します。
+このガイドは、本ツールを初めて使う人が、Microsoft Azure / Microsoft Foundry上に `gpt-4o-transcribe-diarize` を利用できる環境を作り、`.env` を設定して最小限の動作確認を行うまでの手順を説明します。
 
 > 本ガイドは2026年8月頃の状態で確認しています。Azure PortalおよびMicrosoft Foundryのメニュー名称・画面構成は変更されることがあります。記載内容と実際の画面が異なる場合は、最新のMicrosoft公式ドキュメント（[References](#references)）を優先してください。
 
 READMEにはAzure Portalの詳細な操作手順を多くは記載していません。Azureの初期セットアップはこのガイドを参照してください。
+
+v1.2.0を利用している場合は、既存の `gpt-4o-transcribe-diarize` のdeployment、endpoint、API keyを変更せずにそのまま利用できます。`gpt-transcribe` も使いたい場合を除き、追加作業は不要です。
 
 - [README.md](../../README.md)（English）
 - [README-ja.md](../../README-ja.md)（日本語）
@@ -36,7 +38,7 @@ Microsoft Azureを利用するには、Microsoftアカウントと、その上�
 
 1. [Azure Portal](https://portal.azure.com/) へサインインします。
 2. 初めてAzureを利用する場合は、案内に従って利用可能な契約方式（サブスクリプションの種類）を選択します。
-3. このプロジェクトのように継続的に利用する想定であれば、従量課金型（Pay-As-You-Go）のサブスクリプションが扱いやすい選択肢です。
+3. 本ツールのように継続的に利用する想定であれば、従量課金型（Pay-As-You-Go）のサブスクリプションが扱いやすい選択肢です。
 4. 組織のAzure環境を利用する場合は、個人で契約方式を選ばず、所属組織の支払い方法・管理ルールに従ってください。
 
 利用可能な契約方式やサインアップ画面はMicrosoft側の提供状況によって変わるため、「無料枠が必須である」「特定の契約方式でなければ使えない」といった断定はできません。契約内容は必ずAzure Portal上の最新の案内で確認してください。
@@ -76,7 +78,7 @@ Alert: 100%
 例: 組織内で承認された月額
 ```
 
-このプロジェクトの初期利用時には、月次予算を作成し、80%到達時にメール通知を受け取る設定を行いました。この「まず予算と通知を設定してから試す」という考え方を、利用開始前の最初のステップとして推奨します。
+本ツールの初期利用時には、月次予算を作成し、80%到達時にメール通知を受け取る設定を行いました。この「まず予算と通知を設定してから試す」という考え方を、利用開始前の最初のステップとして推奨します。
 
 ### 注意: 予算は支出上限ではありません
 
@@ -135,7 +137,7 @@ Resource name:
 aoai-meeting-transcriber
 ```
 
-Pricing tier（価格レベル）については、このプロジェクトで確認できている範囲では、Azure OpenAI系リソースの標準的な価格レベルを選択すれば問題ありません。詳細な料金体系は、必ずAzure Portal上の最新表示、または[Microsoft公式ドキュメント](#references)で確認してください。
+Pricing tier（価格レベル）については、本ツールで確認できている範囲では、Azure OpenAI系リソースの標準的な価格レベルを選択すれば問題ありません。詳細な料金体系は、必ずAzure Portal上の最新表示、または[Microsoft公式ドキュメント](#references)で確認してください。
 
 ---
 
@@ -159,7 +161,7 @@ Pricing tier（価格レベル）については、このプロジェクトで�
 
 **重要な注意点として、利用したいモデルがすべてのAzureリージョンで利用できるわけではありません。**
 
-このプロジェクトでは、
+本ツールでは、
 
 ```text
 gpt-4o-transcribe-diarize
@@ -171,7 +173,9 @@ gpt-4o-transcribe-diarize
 
 特定のリージョンを「常に正しい」ものとして固定しないでください。
 
-このプロジェクトを構築した際には、目的のモデルが既存リソースのリージョンで利用できないケースがあったため、対応リージョンで別リソースを作成し直すという経験をしました。この経験を一般化すると、次のようになります。
+2026-08-21時点で、本ツールの Azure / Microsoft Foundry 環境では、East US 2 に `gpt-4o-transcribe-diarize` と `gpt-transcribe` の両方をデプロイできることを確認しています。これは本ツールの環境での確認であり、East US 2 だけが利用可能であることを示すものではありません。モデルとリージョンの利用可否は quota、subscription、Microsoft のロールアウトにより変わる可能性があるため、設定時には Foundry Portal の最新のモデルカタログを確認してください。
+
+本ツールを構築した際には、目的のモデルが既存リソースのリージョンで利用できないケースがあったため、対応リージョンで別リソースを作成し直すという経験をしました。この経験を一般化すると、次のようになります。
 
 ```text
 目的モデルが現在のリソースのリージョンで利用できない場合は、
@@ -195,7 +199,7 @@ Foundry Portal
 → Deploy
 ```
 
-このプロジェクトでは、次のモデルをデプロイします。
+本ツールでは、次のモデルをデプロイします。
 
 ```text
 gpt-4o-transcribe-diarize
@@ -210,10 +214,29 @@ gpt-4o-transcribe-diarize
 なお、次の3つは異なる概念です。混同しないよう注意してください。
 
 - **model name**（例: `gpt-4o-transcribe-diarize`）: Microsoftが提供するモデルそのものの名前
-- **model version**（例: このプロジェクトで確認した時点では `2025-10-15`）: モデルの提供バージョン。将来変更される可能性があります
+- **model version**（例: 本ツールで確認した時点では `2025-10-15`）: モデルの提供バージョン。将来変更される可能性があります
 - **deployment name**: 自分のリソース内で、そのモデルに付けた任意の呼び出し名（`.env` の `AZURE_FOUNDRY_DEPLOYMENT` に設定する値）
 
-モデルバージョンは将来変更される可能性があるため、固定値を記載する場合は必ず「確認時点」を併記してください（上記は本プロジェクトの実装確認時点の例です）。
+モデルバージョンは将来変更される可能性があるため、固定値を記載する場合は必ず「確認時点」を併記してください（上記は本ツールの実装確認時点の例です）。
+
+### 任意: `gpt-transcribe` のdeploymentを追加する
+
+話者分離なしで多言語の原言語文字起こしを行う `gpt-transcribe` を使うには、既存と同じ Azure OpenAI / Microsoft Foundry resource または project に、2つ目のdeploymentを追加します。上と同じおおまかな流れに従います。
+
+```text
+Foundry Portal
+→ Models / Models + endpoints
+→ Deploy model / Deploy base model
+→ gpt-transcribe を検索
+→ Deployment settings
+→ Deploy
+```
+
+別のdeployment名を選択してください。本ツールの現在の動作設定では、同じFoundry projectに、話者分離用の `gpt-4o-transcribe-diarize` と、多言語の原言語文字起こし用の `gpt-transcribe` の2つのdeploymentがあります。同じresourceまたはprojectに両方を置く場合、endpointとAPI keyは共通で、モデルごとに異なるのはdeployment名です。
+
+**deployment名はmodel名と一致する必要はありません。** Microsoft Foundryで自分が設定したdeployment名を、`AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` に設定します。
+
+STEP 6のモデルと同様に、`gpt-transcribe` の利用可否はモデル提供状況、region、quotaに依存します。すべてのresourceまたはregionでdeployできるとは限らないため、利用を予定する前に現在のFoundry PortalまたはMicrosoft公式ドキュメントで確認してください。
 
 ---
 
@@ -225,21 +248,27 @@ Azure Portal / Foundry Portalから、プログラムから接続するために
 AZURE_FOUNDRY_ENDPOINT
 AZURE_FOUNDRY_API_KEY
 AZURE_FOUNDRY_DEPLOYMENT
+AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT
 ```
 
-（変数名は本プロジェクトの `.env.example` に合わせています。）
+（変数名は本ツールの `.env.example` に合わせています。）
 
 公開用の設定例:
 
 ```dotenv
-AZURE_FOUNDRY_ENDPOINT=https://YOUR-RESOURCE-NAME.services.ai.azure.com
-AZURE_FOUNDRY_API_KEY=YOUR_API_KEY
-AZURE_FOUNDRY_DEPLOYMENT=YOUR_DEPLOYMENT_NAME
+AZURE_FOUNDRY_ENDPOINT=https://example...
+AZURE_FOUNDRY_API_KEY=your-api-key
+
+AZURE_FOUNDRY_DEPLOYMENT=gpt-4o-transcribe-diarize
+AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT=gpt-transcribe
 ```
 
 - `AZURE_FOUNDRY_ENDPOINT` は `https://<resource-host>` の形式で、末尾にパスやクエリを含めません。
 - `AZURE_FOUNDRY_API_KEY` は、リソースの「キーとエンドポイント」（Keys and Endpoint）のような画面で発行されているキーです。
 - `AZURE_FOUNDRY_DEPLOYMENT` は、STEP 7で設定したデプロイメント名です。
+- `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` は、任意で追加した `gpt-transcribe` のdeployment名です。
+
+上のdeployment値はFoundryで選んだ名前の例であり、固定の文字列ではありません。自分で設定したdeployment名に置き換えてください。deployment名は対応するmodel名と一致する必要はありません。
 
 **実際のエンドポイント・APIキー・デプロイメント名は、このガイドや他の公開ドキュメントに記載しないでください。**
 
@@ -251,7 +280,7 @@ AZURE_FOUNDRY_DEPLOYMENT=YOUR_DEPLOYMENT_NAME
 - READMEやIssue、コミットメッセージにAPIキーを貼り付けないでください。
 - キーが漏洩した疑いがある場合は、Azure Portal側で速やかにキーをローテーション（再発行）してください。
 
-組織・本番用途では、APIキーの代わりにMicrosoft Entra IDによるキーレス認証の利用も検討してください。ただし、現在のこのプロジェクトの実装はAPIキー方式のみに対応しているため、本ガイドの基本手順もAPIキー方式を前提としています。
+組織・本番用途では、APIキーの代わりにMicrosoft Entra IDによるキーレス認証の利用も検討してください。ただし、現在の本ツールの実装はAPIキー方式のみに対応しているため、本ガイドの基本手順もAPIキー方式を前提としています。
 
 ---
 
@@ -266,10 +295,14 @@ cp .env.example .env
 作成した `.env` を編集し、STEP 8で確認した値を設定します。
 
 ```dotenv
-AZURE_FOUNDRY_ENDPOINT=...
-AZURE_FOUNDRY_API_KEY=...
-AZURE_FOUNDRY_DEPLOYMENT=...
+AZURE_FOUNDRY_ENDPOINT=https://example...
+AZURE_FOUNDRY_API_KEY=your-api-key
+
+AZURE_FOUNDRY_DEPLOYMENT=gpt-4o-transcribe-diarize
+AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT=gpt-transcribe
 ```
+
+deployment値は例です。Foundryで自分が設定したdeployment名に置き換えてください。`AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` は `--model gpt-transcribe` を使う場合だけ必要です。
 
 `.env` は実際の認証情報を含むため、Gitに管理させないでください（本リポジトリでは `.gitignore` により除外済みです）。誤って `git add -f` 等で追加しないよう注意してください。
 
@@ -311,7 +344,7 @@ Azure Portal
 → Cost Analysis
 ```
 
-このプロジェクトのREADMEには、2026-08-21時点の実測参考値として、長時間音声を処理した際のおおよそのコスト目安が掲載されています。実測例についてはREADMEの「Observed cost estimate」（[README.md](../../README.md)）／「実測コストの目安」（[README-ja.md](../../README-ja.md)）を参照してください。本ガイドでは同じ数値を繰り返し詳しく説明しません。
+本ツールには、2026-08-21時点の実測参考値として、長時間音声を処理した際のおおよそのコスト目安があります。実測例については[話者分離と長時間音声](../speaker-diarization-ja.md)の「実測コストの目安」（[speaker diarization and long audio](../speaker-diarization.md)では「Observed cost estimate」）を参照してください。本ガイドでは同じ数値を繰り返し詳しく説明しません。
 
 ---
 
@@ -345,6 +378,7 @@ Azure Portal
 - [ ] 対象モデルの利用可能リージョンを確認した
 - [ ] Azure OpenAI / Foundryリソースを作成した
 - [ ] `gpt-4o-transcribe-diarize`をデプロイした
+- [ ] （任意）`gpt-transcribe`をデプロイした
 - [ ] エンドポイントを確認した
 - [ ] APIキーを確認した
 - [ ] デプロイメント名を確認した

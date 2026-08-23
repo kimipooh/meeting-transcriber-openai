@@ -2,24 +2,39 @@
 
 [日本語](README-ja.md)
 
-This Python CLI transcribes Japanese meeting audio with speaker diarization through `gpt-4o-transcribe-diarize` on Microsoft Azure / Microsoft Foundry.
+This Python CLI transcribes meeting audio. It preserves the API response as JSON files and generates the normal transcript, speaker map, and named transcript as separate derivatives that do not overwrite one another.
 
-It can use Azure Pay-As-You-Go billing, so operation can be charged according to usage. Depending on the Azure agreement, charges are invoiced monthly, allowing use without making a prepaid-credit model mandatory.
+This tool has been verified with the OpenAI API available through Microsoft Azure / Microsoft Foundry on a Pay-As-You-Go basis. Depending on the contract, Azure usage may be billed monthly, which can be useful for operation at universities and similar institutions without requiring a prepaid-credit model.
 
-It preserves Azure responses as raw JSON and produces the normal transcript, speaker map, and named transcript as separate derivatives that never overwrite one another.
+Azure is one environment where this tool has been verified; it is not inherently required for speech transcription itself.
+
+## Why two models
+
+This tool was originally developed for diarized transcription of Japanese meeting audio. As its use expanded to English meetings and multilingual interviews, preserving transcription in the original language became important alongside speaker diarization. It therefore supports `gpt-4o-transcribe-diarize` and `gpt-transcribe` for different purposes.
+
+`gpt-4o-transcribe-diarize` is for meetings and interviews that need speaker diarization. Japanese is its primary validated target, and English has also been verified with real meeting audio. In contrast, `gpt-transcribe` does not perform speaker diarization, but is used when preserving multilingual audio in its original language matters more.
+
+Quality is not guaranteed to be uniform across all languages, so check representative real audio before research use.
+
+| Model | Diarization | Primary use |
+| --- | --- | --- |
+| `gpt-4o-transcribe-diarize` | Yes | Speaker-distinguished meetings and interviews |
+| `gpt-transcribe` | No | Multilingual original-language transcription |
+
+Set the input-language hint with `--language` (default: `ja`). It does not fix the output language. The implementation accepts lowercase two-letter ISO 639-1 language codes.
 
 ## Key features
 
-- Japanese transcription and speaker diarization through the Azure API
-- Preserved raw JSON and Markdown transcripts
+- Selectable transcription models: diarizing default `gpt-4o-transcribe-diarize` or non-diarizing `gpt-transcribe`
+- Preserves the unmodified API response as JSON and produces Markdown transcript files
 - Explicit chunk splitting, resume, and merging for audio over 25 MB
-- Human-reviewed speaker maps and named Markdown transcripts
+- Human-reviewed speaker maps and named Markdown transcript files
 - Optional local-embedding assistance for cross-chunk speaker matching
 
 ## Requirements
 
 - Python 3.11 or later
-- An Azure / Microsoft Foundry deployment of `gpt-4o-transcribe-diarize`, endpoint, and API key
+- Azure / Microsoft Foundry deployments, endpoint, and API key
 - `ffmpeg` / `ffprobe` when using `--auto-split` for audio over 25 MB or speaker matching
 
 ## Quick Start
@@ -31,26 +46,47 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Set `AZURE_FOUNDRY_ENDPOINT`, `AZURE_FOUNDRY_API_KEY`, and `AZURE_FOUNDRY_DEPLOYMENT` in `.env`, then provide an audio file.
+Set the connection values in `.env`. `AZURE_FOUNDRY_DEPLOYMENT` is retained for backward compatibility as the default `gpt-4o-transcribe-diarize` deployment. To use `gpt-transcribe`, provision a separate deployment and set `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT`.
+
+```dotenv
+AZURE_FOUNDRY_ENDPOINT=...
+AZURE_FOUNDRY_API_KEY=...
+AZURE_FOUNDRY_DEPLOYMENT=...
+AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT=...
+```
 
 ```bash
 python transcribe.py meeting.m4a
 ```
 
-By default, `meeting.raw.json` and `meeting.transcript.md` are created in the current working directory.
+By default, output is created in the current working directory. For multilingual original-language transcription without speaker diarization, select a separately deployed `gpt-transcribe` model; the Thai language code below only illustrates the option:
 
-Create a human-reviewable mapping from raw JSON (or merged JSON for long audio).
+```bash
+python transcribe.py meeting.m4a --language th --model gpt-transcribe
+```
+
+Create a human-reviewable mapping from the JSON file preserving the original API response (or the merged JSON file for long audio).
 
 ```bash
 python transcribe.py meeting.raw.json --export-speakers
 ```
 
-For optional cross-chunk matching suggestions, install the optional dependency and run it from merged JSON.
+For optional cross-chunk matching suggestions, install the optional dependency and run it from the merged JSON file.
 
 ```bash
 pip install -r requirements-speakers.txt
 python transcribe.py meeting.merged.json --export-speakers --suggest-speaker-matches
 ```
+
+## Output files
+
+For normal audio processing, the following files are created in the default output directory:
+
+- `*.raw.json`: an unmodified JSON file containing the API response, used for post-processing and rechecking.
+- `*.transcript.md`: the normal Markdown transcript file.
+- `*.meta.json`: a JSON file produced for single-file processing that records the input, API settings, and output file names.
+
+For long audio processed with `--auto-split`, the tool also creates `*.chunks/` containing chunk-level API responses, `*.manifest.json` recording processing history, and the merged `*.merged.json`. It does not overwrite the original API response or normal transcript: speaker maps are created as `*.speakers.txt`, and named results as `*.transcript.named.md`.
 
 ## Documentation
 
@@ -63,7 +99,9 @@ python transcribe.py meeting.merged.json --export-speakers --suggest-speaker-mat
 
 ## Privacy / Security
 
-Never commit API keys, a `.env` containing real values, or the real resource name in an endpoint. Keep credentials only in a local `.env`. Speaker matching creates audio embeddings locally and does not send audio to an additional external speaker-recognition API. Check important transcription and name mappings against the original audio.
+Do not publish API keys, `.env` files containing real values, real endpoint resource names, or other deployment-specific secrets. Before publishing repository contents, verify that no credentials or environment-specific secrets are included. Audio and transcripts can contain personal information or sensitive research material, so manage their storage, sharing, and publication scope appropriately.
+
+Speaker matching creates audio embeddings locally and does not send audio to an additional external speaker-recognition API. Check important transcription and name mappings against the original audio.
 
 ## Copyright
 

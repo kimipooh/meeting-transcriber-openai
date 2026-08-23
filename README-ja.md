@@ -2,25 +2,41 @@
 
 [English](README.md)
 
-Microsoft Azure / Microsoft Foundry 上の `gpt-4o-transcribe-diarize` を利用し、日本語会議音声を話者分離付きで文字起こしする Python CLI です。
+会議音声を文字起こしする Python CLI ツールです。API の応答を加工せず JSON 形式のファイルとして保存し、通常の文字起こし、話者対応表、実名付き文字起こしを、それぞれ別のファイルとして生成します。
 
-Azure の従量課金（Pay-As-You-Go）を利用でき、利用量に応じた課金で運用できます。契約形態に応じて Azure の利用料金は月次請求となるため、前払いクレジット方式を必須とせず利用できます。
+本プロジェクトでは、Microsoft Azure / Microsoft Foundry の従量課金（Pay-As-You-Go）で利用できる OpenAI API を用いて検証しています。契約形態に応じて Azure の利用料金は月次請求となるため、前払いクレジット方式を必須とせず利用できる点を、大学等での運用上の利点として想定しています。
 
-Azure API の応答は raw JSON として保存し、通常の文字起こし、speaker mapping、実名付き文字起こしを互いに上書きしない派生物として生成します。
+なお、Azure は本ツールで動作確認している提供環境の一つであり、音声文字起こしそのものに Azure が必須という意味ではありません。
+
+
+## モデルを使い分ける理由
+
+本ツールは、もともと日本語会議の話者分離付き文字起こしを目的として開発を始めました。その後、英語の会議や多言語インタビューなどにも利用範囲を広げる中で、話者分離だけでなく、原言語のまま安定して文字起こしすることも重要になりました。そのため現在は、用途に応じて `gpt-4o-transcribe-diarize` と `gpt-transcribe` を選択できる構成としています。
+
+`gpt-4o-transcribe-diarize` は話者分離が必要な会議・インタビュー向けで、日本語を主な検証対象としており、英語についても実際の会議音声で動作を確認しています。一方、`gpt-transcribe` は話者分離を行いませんが、多言語音声を原言語のまま文字起こしすることを重視する場合に利用します。
+
+すべての言語で同じ品質が得られるとは限らないため、研究利用では代表的な実音声を用いて事前に確認することを推奨します。
+
+| モデル | 話者分離 | 主な用途 |
+| --- | --- | --- |
+| `gpt-4o-transcribe-diarize` | あり | 話者を区別した会議・インタビューの文字起こし |
+| `gpt-transcribe` | なし | 多言語音声の原言語文字起こし |
+
+`--language`（既定: `ja`）は入力音声の言語を API に伝えるための指定であり、出力言語を固定するものではありません。実装は小文字2文字の ISO 639-1 言語コードを受け付けます。
 
 ## 主な機能
 
-- Azure API による日本語音声の文字起こしと話者分離
-- raw JSON と Markdown 文字起こしの保存
+- 話者分離対応の既定 `gpt-4o-transcribe-diarize` と、話者分離なし `gpt-transcribe` の選択
+- API の応答を加工せず JSON 形式のファイルとして保存し、Markdown 形式の文字起こしファイルを生成
 - 25 MB を超える音声の明示的な chunk 分割・resume・統合
-- 人手確認用 speaker mapping と実名付き Markdown の生成
-- ローカル embedding による chunk 間 speaker matching の確認補助（任意依存）
+- 人手確認用の話者対応表と実名付き Markdown 形式の文字起こしファイルの生成
+- ローカル embedding による chunk 間の話者照合の確認補助（任意依存）
 
 ## 必要環境
 
 - Python 3.11 以降
-- Azure / Microsoft Foundry の `gpt-4o-transcribe-diarize` デプロイ、endpoint、API key
-- `ffmpeg` / `ffprobe`（25 MB 超の `--auto-split` または speaker matching を使う場合）
+- Azure / Microsoft Foundry の deployment、endpoint、API key
+- `ffmpeg` / `ffprobe`（25 MB 超の `--auto-split` または話者照合を使う場合）
 
 ## Quick Start
 
@@ -31,26 +47,47 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-`.env` に `AZURE_FOUNDRY_ENDPOINT`、`AZURE_FOUNDRY_API_KEY`、`AZURE_FOUNDRY_DEPLOYMENT` を設定し、音声を指定します。
+`.env` に接続情報を設定します。`AZURE_FOUNDRY_DEPLOYMENT` は既定の `gpt-4o-transcribe-diarize` 用として後方互換のため維持されています。`gpt-transcribe` を使う場合は、そのモデル用の別 deployment を用意し、`AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` に設定します。
+
+```dotenv
+AZURE_FOUNDRY_ENDPOINT=...
+AZURE_FOUNDRY_API_KEY=...
+AZURE_FOUNDRY_DEPLOYMENT=...
+AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT=...
+```
 
 ```bash
 python transcribe.py meeting.m4a
 ```
 
-既定では実行時のカレントディレクトリに `meeting.raw.json` と `meeting.transcript.md` が作成されます。
+既定では実行時のカレントディレクトリに出力されます。話者分離なしで多言語の原言語文字起こしを行うには、別途 deployment した `gpt-transcribe` を指定します。下のタイ語コードはオプションの指定例です。
 
-話者分離結果から人手確認用の mapping を作るには、raw JSON（長時間音声では merged JSON）を指定します。
+```bash
+python transcribe.py meeting.m4a --language th --model gpt-transcribe
+```
+
+話者分離結果から人手確認用の対応表を作るには、元の API 応答を保持する JSON 形式のファイル（長時間音声では統合済みの JSON 形式ファイル）を指定します。
 
 ```bash
 python transcribe.py meeting.raw.json --export-speakers
 ```
 
-chunk 間の候補照合には任意依存を追加し、merged JSON から実行します。
+chunk 間の候補照合には任意依存を追加し、統合済みの JSON 形式ファイルから実行します。
 
 ```bash
 pip install -r requirements-speakers.txt
 python transcribe.py meeting.merged.json --export-speakers --suggest-speaker-matches
 ```
+
+## 出力ファイル
+
+通常の音声処理では、次のファイルを既定の出力先に作成します。
+
+- `*.raw.json`: API の応答を加工せず保存した JSON 形式のファイル。後処理や再検証の入力になります。
+- `*.transcript.md`: 通常の Markdown 形式の文字起こしファイル。
+- `*.meta.json`: 単一ファイル処理で、入力、API 設定、出力ファイル名を記録する JSON 形式のファイル。
+
+`--auto-split` を使う長時間音声では、chunk ごとの API 応答を含む `*.chunks/`、処理履歴を記録する `*.manifest.json`、統合した `*.merged.json` も作成されます。元の API 応答や通常の文字起こしを上書きせず、対応表は `*.speakers.txt`、実名付きの結果は `*.transcript.named.md` として別に生成されます。
 
 ## 詳細ドキュメント
 
@@ -61,9 +98,11 @@ python transcribe.py meeting.merged.json --export-speakers --suggest-speaker-mat
 - [開発](docs/development-ja.md)
 - [Azure の初回セットアップ詳細](docs/setup/azure-setup-ja.md)
 
-## Privacy / Security
+## プライバシーとセキュリティ
 
-API key、実値を含む `.env`、endpoint の実リソース名を Git に commit しないでください。認証情報はローカルの `.env` のみに保存します。speaker matching はローカルで audio sample の embedding を作成し、追加の外部 speaker recognition API へ音声を送信しません。重要な文字起こし・人物名対応は原音声と照合してください。
+API key、実値を含む `.env`、endpoint の実リソース名などの秘密情報・実運用情報を公開しないでください。公開リポジトリへ追加する前に、認証情報や実環境固有の値が含まれていないことを確認してください。音声や文字起こし結果には個人情報や研究上の機微情報が含まれる可能性があるため、保存・共有・公開範囲を適切に管理してください。
+
+話者照合はローカルで音声サンプルの embedding を作成し、追加の外部話者認識 API へ音声を送信しません。重要な文字起こし・人物名対応は原音声と照合してください。
 
 ## Copyright
 
