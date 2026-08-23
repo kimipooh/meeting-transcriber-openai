@@ -2,19 +2,19 @@
 
 ## 話者分離とは
 
-話者分離（diarization）は、文字起こしの各 segment に Azure が返した speaker ID を付ける機能です。これは誰が誰であるかを実名で判定する機能ではありません。人物名を付けるには speaker mapping を人が確認し、必要に応じて [話者照合](speaker-matching-ja.md)を確認補助として使います。
+話者分離は、文字起こしの各 segment に Azure が返した speaker ID を付ける機能です。これは誰が誰であるかを実名で判定する機能ではありません。人物名を付けるには speaker mapping を人が確認し、必要に応じて [話者照合](speaker-matching-ja.md)を確認補助として使います。
 
 短い「はい」「うん」などの相槌は、話者 ID が細分化されたり、話者照合に十分な音響情報を持たなかったりする場合があります。
 
 ## speaker mapping
 
-single-file の raw JSON から map の雛形を出力します。
+単一ファイル処理で保存された API の応答を保持する JSON 形式のファイルから、対応表の雛形を出力します。
 
 ```bash
 python transcribe.py meeting.raw.json --export-speakers
 ```
 
-人が確認して `meeting.speakers.txt` を編集し、別の実名付き Markdown を生成します。
+人が確認して `meeting.speakers.txt` を編集し、別の実名付き Markdown 形式の文字起こしファイルを生成します。
 
 ```bash
 python transcribe.py meeting.raw.json --speaker-map meeting.speakers.txt
@@ -40,7 +40,7 @@ meeting.merged.json
 meeting.transcript.md
 ```
 
-manifest は hash、offset、状態、試行履歴を保持し、検証済みの完了 chunk は再実行時に再利用されます。chunk 音声と chunk raw JSON は自動削除されません。中断時に `in_progress` だった chunk は再送されるため、最大1 chunkが重複課金される可能性があります。
+manifest は hash、offset、状態、試行履歴、および実際の `--language` 値と `--model` 値を保持し、検証済みの完了 chunk は再実行時に再利用されます。resume 時に指定言語またはモデルと manifest の設定が異なる場合はエラーで停止するため、同じ設定で再実行するか別の出力先を指定してください。chunk 音声と chunk ごとの API 応答を保存する JSON 形式のファイルは自動削除されません。中断時に `in_progress` だった chunk は再送されるため、最大1 chunkが重複課金される可能性があります。
 
 ### 実測コストの目安
 

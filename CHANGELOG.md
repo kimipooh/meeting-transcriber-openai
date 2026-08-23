@@ -1,8 +1,23 @@
 ﻿# Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this repository will be documented in this file.
 
 The project follows [Semantic Versioning](https://semver.org/).
+
+## [1.3.0] - 2026-08-23
+
+### Added
+
+- Added `--language` for lowercase ISO 639-1 input-language hints (default `ja`); it does not fix the output language.
+- Added `--model` for the diarizing default `gpt-4o-transcribe-diarize` and non-diarizing `gpt-transcribe` multilingual transcription option.
+- Added separate Azure / Microsoft Foundry deployment configuration for `gpt-transcribe` through `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT`, alongside `AZURE_FOUNDRY_DEPLOYMENT` for the default model.
+- Added single-file `*.meta.json` language/model metadata and language/model recording in long-audio manifests.
+
+### Changed
+
+- `gpt-transcribe` writes plain JSON transcript output without diarization-specific request parameters; speaker post-processing options safely report an error for that model.
+- Long-audio resume now checks both the requested language and model (as well as the existing source SHA check) and stops on a mismatch.
+- The existing v1.2.0 default behavior and diarization workflow remain compatible and unchanged.
 
 ## [1.2.0] - 2026-08-22
 

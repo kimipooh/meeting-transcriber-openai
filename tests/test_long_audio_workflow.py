@@ -100,6 +100,7 @@ class LongAudioWorkflowTests(unittest.TestCase):
             "created_at": transcribe.now_iso8601(),
             "updated_at": transcribe.now_iso8601(),
             "source": {"sha256": source_sha},
+            "api": {"language": "ja"},
             "chunks": chunks,
         }
         manifest_path = directory / "meeting.manifest.json"
@@ -116,7 +117,7 @@ class LongAudioWorkflowTests(unittest.TestCase):
                 "AZURE_FOUNDRY_API_KEY": "test-key",
                 "AZURE_FOUNDRY_DEPLOYMENT": "test-deployment",
             }
-            def post_once(*_args):
+            def post_once(*_args, **_kwargs):
                 saved = transcribe.load_manifest(manifest_path)
                 self.assertEqual(saved["chunks"][2]["status"], "in_progress")
                 return response, {"text": "third"}
@@ -165,6 +166,7 @@ class LongAudioWorkflowTests(unittest.TestCase):
             "created_at": transcribe.now_iso8601(),
             "updated_at": transcribe.now_iso8601(),
             "source": {"sha256": transcribe.sha256_file(source)},
+            "api": {"language": "ja"},
             "split": {"chunk_seconds": 60, "chunk_dir": "source.chunks"},
             "chunks": [],
         }
@@ -210,6 +212,86 @@ class LongAudioWorkflowTests(unittest.TestCase):
                             },
                         )
                 self.assertFalse(lock_path.exists())
+
+    def test_build_chunks_records_plain_model_without_chunking_strategy(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "meeting.m4a"
+            source.write_bytes(b"source")
+            chunk = directory / "output/meeting.chunks/meeting.c001.m4a"
+
+            def fake_split(*_args):
+                chunk.parent.mkdir(parents=True, exist_ok=True)
+                chunk.write_bytes(b"chunk")
+                return [chunk], ["ffmpeg", "-i", str(source), str(chunk)]
+
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.probe_duration", return_value=60.0
+            ), mock.patch("transcribe._run_split_audio", side_effect=fake_split):
+                manifest = transcribe.build_chunks(
+                    source,
+                    directory / "output",
+                    transcribe.TARGET_SIZE_BYTES,
+                    "th",
+                    "gpt-transcribe",
+            )
+            self.assertEqual(manifest["api"]["model"], "gpt-transcribe")
+            self.assertEqual(manifest["api"]["response_format"], "json")
+            self.assertNotIn("chunking_strategy", manifest["api"])
+
+    def test_resume_model_mismatch_leaves_manifest_unchanged(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "meeting.m4a"
+            source.write_bytes(b"source")
+            manifest_path = directory / "meeting.manifest.json"
+            manifest = {
+                "source": {"sha256": transcribe.sha256_file(source)},
+                "api": {"language": "ja", "model": transcribe.DEFAULT_MODEL},
+                "chunks": [],
+            }
+            transcribe.save_manifest(manifest_path, manifest)
+            before = manifest_path.read_bytes()
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.process_chunks"
+            ) as process:
+                with self.assertRaisesRegex(transcribe.TranscriptionError, "モデル設定"):
+                    transcribe.run_long_audio(
+                        source,
+                        directory,
+                        transcribe.TARGET_SIZE_BYTES,
+                        False,
+                        {"AZURE_FOUNDRY_ENDPOINT": "https://example.test", "AZURE_FOUNDRY_API_KEY": "key", "AZURE_FOUNDRY_DEPLOYMENT": "deployment"},
+                        "ja",
+                        "gpt-transcribe",
+                    )
+            process.assert_not_called()
+            self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_old_manifest_without_model_is_default_model_compatible(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "meeting.m4a"
+            source.write_bytes(b"source")
+            manifest = {
+                "source": {"sha256": transcribe.sha256_file(source)},
+                "api": {"language": "ja"},
+                "chunks": [],
+            }
+            transcribe.save_manifest(directory / "meeting.manifest.json", manifest)
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.process_chunks"
+            ), mock.patch("transcribe.merge_chunk_results", return_value={"text": "done", "segments": []}), mock.patch(
+                "transcribe.write_merged_outputs", return_value=(directory / "meeting.merged.json", directory / "meeting.transcript.md")
+            ) as write_outputs:
+                transcribe.run_long_audio(
+                    source,
+                    directory,
+                    transcribe.TARGET_SIZE_BYTES,
+                    False,
+                    {"AZURE_FOUNDRY_ENDPOINT": "https://example.test", "AZURE_FOUNDRY_API_KEY": "key", "AZURE_FOUNDRY_DEPLOYMENT": "deployment"},
+                )
+            self.assertTrue(write_outputs.called)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ AZURE_FOUNDRY_DEPLOYMENT=
 
 Use the form `https://<resource-host>` for the endpoint, without a path or query. For first-time Azure setup, see the [detailed Azure setup guide](setup/azure-setup.md).
 
-The CLI uses API-key authentication and sends `gpt-4o-transcribe-diarize`, `language=ja`, `response_format=diarized_json`, and `chunking_strategy=auto`. `chunking_strategy=auto` was required by the verified API behavior.
+By default, the CLI uses API-key authentication and sends `gpt-4o-transcribe-diarize`, `language=ja`, `response_format=diarized_json`, and `chunking_strategy=auto`; `chunking_strategy=auto` was required by the verified API behavior. With `--model gpt-transcribe`, it sends a plain JSON request without diarization-specific parameters, and `--language` selects the input-language hint.
 
 ## Next
 

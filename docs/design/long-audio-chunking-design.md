@@ -393,7 +393,7 @@ c002-B=神谷
   "api": {
     "model": "gpt-4o-transcribe-diarize",
     "api_version": "2025-04-01-preview",
-    "language": "ja",
+    "language": "<CLIで指定した実際の言語コード>",
     "response_format": "diarized_json",
     "chunking_strategy": "auto"
   },
@@ -419,6 +419,8 @@ c002-B=神谷
 ```
 
 - `status`: `pending` | `in_progress` | `done` | `failed`
+- `api.language` には CLI の `--language` で指定した実際の言語コードを格納する。
+- `api.model` には選択したモデルを格納する。使用するdeployment（環境変数名・実値とも）はmodelから一意に導出できるため、manifestには一切保存しない。`gpt-transcribe` では `response_format` は `json` で、`chunking_strategy` キーを含めない。
 - パスは manifest が置かれたディレクトリからの**相対パス**とする（output_dirごと移動しても壊れないため）。
 - `error` には HTTPステータスとマスク済みメッセージのみを入れる。API keyとendpointは既存の `redact()` で必ずマスクする。
 - **endpoint、deployment名、API keyは記録しない。**

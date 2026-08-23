@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,23 @@ from dotenv import load_dotenv
 
 
 API_VERSION = "2025-04-01-preview"
-MODEL = "gpt-4o-transcribe-diarize"
+DEFAULT_MODEL = "gpt-4o-transcribe-diarize"
+MODEL = DEFAULT_MODEL
+MODEL_INFO: dict[str, dict[str, Any]] = {
+    "gpt-4o-transcribe-diarize": {
+        "deployment_env": "AZURE_FOUNDRY_DEPLOYMENT",
+        "diarization": True,
+        "response_format": "diarized_json",
+        "send_chunking_strategy": True,
+    },
+    "gpt-transcribe": {
+        "deployment_env": "AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT",
+        "diarization": False,
+        "response_format": "json",
+        "send_chunking_strategy": False,
+        # prompt support is intentionally reserved for a future extension.
+    },
+}
 MAX_FILE_SIZE = 25 * 1024 * 1024
 TARGET_SIZE_BYTES = 20 * 1024 * 1024
 MIN_CHUNK_SECONDS = 60
@@ -29,10 +46,13 @@ MAX_CHUNK_SECONDS = 1800
 MAX_SPLIT_ATTEMPTS = 3
 MANIFEST_SCHEMA_VERSION = 1
 PROJECT_ROOT = Path(__file__).resolve().parent
+VALIDATED_LANGUAGES: dict[str, frozenset[str]] = {
+    "gpt-4o-transcribe-diarize": frozenset({"ja"}),
+    "gpt-transcribe": frozenset(),
+}
 REQUIRED_ENV_VARS = (
     "AZURE_FOUNDRY_ENDPOINT",
     "AZURE_FOUNDRY_API_KEY",
-    "AZURE_FOUNDRY_DEPLOYMENT",
 )
 
 
@@ -75,7 +95,7 @@ def derived_output_path(
     return destination / f"{raw_json_stem(input_path)}{suffix}"
 
 
-def load_config() -> dict[str, str]:
+def load_config(model: str = DEFAULT_MODEL) -> dict[str, str]:
     env_path = PROJECT_ROOT / ".env"
     if not env_path.is_file():
         raise TranscriptionError(
@@ -83,13 +103,16 @@ def load_config() -> dict[str, str]:
         )
 
     load_dotenv(env_path)
-    missing = [name for name in REQUIRED_ENV_VARS if not os.getenv(name, "").strip()]
+    deployment_env = MODEL_INFO[model]["deployment_env"]
+    required = REQUIRED_ENV_VARS + (deployment_env,)
+    missing = [name for name in required if not os.getenv(name, "").strip()]
     if missing:
         raise TranscriptionError(
             ".env の必須項目が未設定です: " + ", ".join(missing)
         )
 
     config = {name: os.environ[name].strip() for name in REQUIRED_ENV_VARS}
+    config["AZURE_FOUNDRY_DEPLOYMENT"] = os.environ[deployment_env].strip()
     parsed = urlparse(config["AZURE_FOUNDRY_ENDPOINT"])
     if parsed.scheme != "https" or not parsed.netloc or parsed.path not in ("", "/"):
         raise TranscriptionError(
@@ -406,7 +429,13 @@ def _relative_command(command: list[str], manifest_dir: Path) -> list[str]:
     return relative
 
 
-def build_chunks(source: Path, output_dir: Path, target_size_bytes: int) -> dict[str, Any]:
+def build_chunks(
+    source: Path,
+    output_dir: Path,
+    target_size_bytes: int,
+    language: str = "ja",
+    model: str = DEFAULT_MODEL,
+) -> dict[str, Any]:
     """Split a long source and return a new pending manifest."""
     require_ffmpeg()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -463,6 +492,14 @@ def build_chunks(source: Path, output_dir: Path, target_size_bytes: int) -> dict
         offset += chunk_duration
 
     timestamp = now_iso8601()
+    api = {
+        "model": model,
+        "api_version": API_VERSION,
+        "language": language,
+        "response_format": MODEL_INFO[model]["response_format"],
+    }
+    if MODEL_INFO[model]["send_chunking_strategy"]:
+        api["chunking_strategy"] = "auto"
     return {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "tool": "transcribe.py",
@@ -484,13 +521,7 @@ def build_chunks(source: Path, output_dir: Path, target_size_bytes: int) -> dict
             "chunk_dir": os.path.relpath(chunk_dir, output_dir),
             "command": _relative_command(command, output_dir),
         },
-        "api": {
-            "model": MODEL,
-            "api_version": API_VERSION,
-            "language": "ja",
-            "response_format": "diarized_json",
-            "chunking_strategy": "auto",
-        },
+        "api": api,
         "chunks": chunk_entries,
     }
 
@@ -589,6 +620,25 @@ def markdown_from_response(
                 "",
             ]
         )
+    return "\n".join(lines)
+
+
+def markdown_from_plain_response(payload: Any, source_name: str) -> str:
+    """Render a non-diarized response without inventing speaker labels."""
+    lines = ["# Transcript", "", f"Source: {source_name}", ""]
+    segments = find_segments(payload)
+    if segments:
+        for segment in segments:
+            text = first_value(segment, ("text", "transcript", "content"), "")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            start = first_value(segment, ("start", "start_time", "start_seconds"), None)
+            if start is not None:
+                lines.extend([f"## {format_timestamp(start)}", "", text.strip(), ""])
+            else:
+                lines.extend([text.strip(), ""])
+    else:
+        lines.extend([transcript_text(payload).strip(), ""])
     return "\n".join(lines)
 
 
@@ -723,19 +773,24 @@ def write_named_markdown(
 
 
 def post_transcription(
-    input_path: Path, config: dict[str, str]
+    input_path: Path,
+    config: dict[str, str],
+    language: str = "ja",
+    model: str = DEFAULT_MODEL,
 ) -> tuple[bytes, Any]:
     """POST one audio file and return the exact body bytes plus parsed JSON."""
     url = build_url(
         config["AZURE_FOUNDRY_ENDPOINT"], config["AZURE_FOUNDRY_DEPLOYMENT"]
     )
     headers = {"api-key": config["AZURE_FOUNDRY_API_KEY"]}
+    model_info = MODEL_INFO[model]
     data = {
-        "model": MODEL,
-        "language": "ja",
-        "response_format": "diarized_json",
-        "chunking_strategy": "auto",
+        "model": model,
+        "language": language,
+        "response_format": model_info["response_format"],
     }
+    if model_info["send_chunking_strategy"]:
+        data["chunking_strategy"] = "auto"
 
     try:
         with input_path.open("rb") as audio_file:
@@ -877,9 +932,12 @@ def merge_chunk_results(
     }
 
 
-def markdown_with_chunk_boundaries(payload: dict[str, Any], source_name: str) -> str:
+def markdown_with_chunk_boundaries(
+    payload: dict[str, Any], source_name: str, diarization: bool = True
+) -> str:
     """Render with the existing formatter and insert chronological boundaries."""
-    base_markdown = markdown_from_response(payload, source_name)
+    markdown_renderer = markdown_from_response if diarization else markdown_from_plain_response
+    base_markdown = markdown_renderer(payload, source_name)
     segments = find_segments(payload)
     merge = payload.get("merge")
     boundaries = merge.get("chunk_boundaries", []) if isinstance(merge, dict) else []
@@ -910,7 +968,7 @@ def markdown_with_chunk_boundaries(payload: dict[str, Any], source_name: str) ->
         return base_markdown
 
     lines = ["# Transcript", "", f"Source: {source_name}", ""]
-    if chunks_without_segments:
+    if diarization and chunks_without_segments:
         chunk_list = ", ".join(str(item) for item in chunks_without_segments)
         lines.extend(
             [
@@ -935,7 +993,7 @@ def markdown_with_chunk_boundaries(payload: dict[str, Any], source_name: str) ->
                 ]
             )
             boundary_index += 1
-        segment_markdown = markdown_from_response({"segments": [segment]}, source_name)
+        segment_markdown = markdown_renderer({"segments": [segment]}, source_name)
         lines.extend(segment_markdown.splitlines()[4:])
     while boundary_index < len(valid_boundaries):
         boundary = valid_boundaries[boundary_index]
@@ -955,6 +1013,7 @@ def write_merged_outputs(
     output_dir: Path,
     manifest: dict[str, Any],
     merged_payload: dict[str, Any],
+    diarization: bool = True,
 ) -> tuple[Path, Path]:
     """Write the merged JSON (no BOM) and transcript Markdown (with BOM)."""
     merged_path = output_dir / f"{source.stem}.merged.json"
@@ -964,22 +1023,86 @@ def write_merged_outputs(
         encoding="utf-8",
     )
     markdown_path.write_text(
-        markdown_with_chunk_boundaries(merged_payload, source.name),
+        markdown_with_chunk_boundaries(merged_payload, source.name, diarization),
         encoding="utf-8-sig",
     )
     return merged_path, markdown_path
 
 
+def write_transcription_metadata(
+    input_path: Path,
+    output_dir: Path | None,
+    language: str,
+    model: str,
+    raw_path: Path,
+    markdown_path: Path,
+) -> Path:
+    """Write metadata for a single-file transcription without a BOM."""
+    metadata_path = derived_output_path(input_path, ".meta.json", output_dir)
+    try:
+        tool_version = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        tool_version = "unknown"
+    metadata = {
+        "schema_version": 2,
+        "tool": "transcribe.py",
+        "tool_version": tool_version or "unknown",
+        "executed_at": now_iso8601(),
+        "input": {
+            "name": input_path.name,
+            "size_bytes": input_path.stat().st_size,
+            "sha256": sha256_file(input_path),
+        },
+        "api": {
+            "type": "azure_openai_transcription",
+            "model": model,
+            "api_version": API_VERSION,
+            "language": language,
+            "response_format": MODEL_INFO[model]["response_format"],
+            "diarization_available": MODEL_INFO[model]["diarization"],
+        },
+        "outputs": {
+            "raw_json": raw_path.name,
+            "transcript_markdown": markdown_path.name,
+        },
+    }
+    if MODEL_INFO[model]["send_chunking_strategy"]:
+        metadata["api"]["chunking_strategy"] = "auto"
+    try:
+        metadata_path.parent.mkdir(parents=True, exist_ok=True)
+        metadata_path.write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        raise TranscriptionError(
+            f"文字起こしmetadataの保存に失敗しました: {metadata_path}: {exc}"
+        ) from exc
+    return metadata_path
+
+
 def transcribe(
-    input_path: Path, config: dict[str, str], output_dir: Path | None = None
+    input_path: Path,
+    config: dict[str, str],
+    output_dir: Path | None = None,
+    language: str = "ja",
+    model: str = DEFAULT_MODEL,
 ) -> tuple[Path, Path]:
-    response_bytes, payload = post_transcription(input_path, config)
+    response_bytes, payload = post_transcription(
+        input_path, config, language=language, model=model
+    )
 
     raw_path, markdown_path = output_paths(input_path, output_dir)
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     raw_path.write_bytes(response_bytes)
     markdown_path.write_text(
-        markdown_from_response(payload, input_path.name), encoding="utf-8-sig"
+        (markdown_from_response if MODEL_INFO[model]["diarization"] else markdown_from_plain_response)(
+            payload, input_path.name
+        ),
+        encoding="utf-8-sig",
+    )
+    write_transcription_metadata(
+        input_path, output_dir, language, model, raw_path, markdown_path
     )
     return raw_path, markdown_path
 
@@ -1015,7 +1138,11 @@ def process_chunks(
         audio_path = manifest_dir / str(chunk["audio_path"])
         raw_path = manifest_dir / str(chunk["raw_json_path"])
         try:
-            response_bytes, _ = post_transcription(audio_path, config)
+            language = manifest.get("api", {}).get("language", "ja")
+            model = manifest.get("api", {}).get("model", DEFAULT_MODEL)
+            response_bytes, _ = post_transcription(
+                audio_path, config, language=language, model=model
+            )
             raw_path.parent.mkdir(parents=True, exist_ok=True)
             raw_path.write_bytes(response_bytes)
             chunk["status"] = "done"
@@ -1059,6 +1186,8 @@ def run_long_audio(
     target_size_bytes: int,
     split_only: bool,
     config: dict[str, str] | None,
+    language: str = "ja",
+    model: str = DEFAULT_MODEL,
 ) -> tuple[Path, Path] | None:
     """Run locked split/resume/transcribe/merge processing for oversized audio."""
     require_ffmpeg()
@@ -1071,10 +1200,25 @@ def run_long_audio(
         if manifest_path.is_file():
             manifest = load_manifest(manifest_path)
         else:
-            manifest = build_chunks(source, output_dir, target_size_bytes)
+            manifest = build_chunks(source, output_dir, target_size_bytes, language, model)
             save_manifest(manifest_path, manifest)
-        if manifest.get("source", {}).get("sha256") != source_sha256:
-            manifest = build_chunks(source, output_dir, target_size_bytes)
+        if manifest.get("source", {}).get("sha256") == source_sha256:
+            manifest_language = manifest.get("api", {}).get("language")
+            if manifest_language != language:
+                raise TranscriptionError(
+                    "既存manifestの言語設定"
+                    f"({manifest_language})と指定言語({language})が一致しません。"
+                    "同じ言語で再実行するか、別の --output-dir を指定してください。"
+                )
+            manifest_model = manifest.get("api", {}).get("model", DEFAULT_MODEL)
+            if manifest_model != model:
+                raise TranscriptionError(
+                    "既存manifestのモデル設定"
+                    f"({manifest_model})と指定モデル({model})が一致しません。"
+                    "同じモデルで再実行するか、別の --output-dir を指定してください。"
+                )
+        else:
+            manifest = build_chunks(source, output_dir, target_size_bytes, language, model)
             save_manifest(manifest_path, manifest)
 
         if split_only:
@@ -1084,7 +1228,9 @@ def run_long_audio(
             raise TranscriptionError("API設定が読み込まれていません。")
         process_chunks(manifest_path, manifest, source_sha256, config)
         merged_payload = merge_chunk_results(manifest, output_dir)
-        return write_merged_outputs(source, output_dir, manifest, merged_payload)
+        return write_merged_outputs(
+            source, output_dir, manifest, merged_payload, MODEL_INFO[model]["diarization"]
+        )
     finally:
         release_lock(lock_path)
 
@@ -1110,6 +1256,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=20,
         help="分割時の1chunkの目標サイズMB（既定: 20、--auto-split必須）",
+    )
+    parser.add_argument(
+        "--language",
+        type=str,
+        default="ja",
+        help="ISO 639-1の2文字言語コード（既定: ja）",
+    )
+    parser.add_argument(
+        "--model",
+        choices=sorted(MODEL_INFO.keys()),
+        default=DEFAULT_MODEL,
+        help=(
+            "文字起こしモデルを選択する（既定: gpt-4o-transcribe-diarize）。"
+            "gpt-transcribe は話者分離非対応の多言語原言語文字起こし経路。"
+        ),
     )
     parser.add_argument(
         "--split-only",
@@ -1158,6 +1319,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--target-size-mb は --auto-split と一緒に指定してください。")
     if not args.auto_split and args.split_only:
         parser.error("--split-only は --auto-split と一緒に指定してください。")
+    if not re.fullmatch(r"[a-z]{2}", args.language):
+        parser.error("--language は小文字ISO 639-1の2文字コードで指定してください。")
+    language_was_explicit = any(
+        item == "--language" or item.startswith("--language=")
+        for item in raw_arguments
+    )
+    if language_was_explicit and (
+        args.export_speakers
+        or args.speaker_map is not None
+        or args.annotate_speaker_matches is not None
+    ):
+        parser.error("--language は音声ファイルを直接処理する場合のみ指定してください。")
+    model_was_explicit = any(
+        item == "--model" or item.startswith("--model=") for item in raw_arguments
+    )
+    if model_was_explicit and (
+        args.export_speakers
+        or args.speaker_map is not None
+        or args.annotate_speaker_matches is not None
+    ):
+        parser.error("--model は音声ファイルを直接処理する場合のみ指定してください。")
     threshold_was_explicit = any(
         item in ("--speaker-auto-threshold", "--speaker-suggest-threshold", "--speaker-auto-margin")
         or item.startswith("--speaker-auto-threshold=")
@@ -1237,16 +1419,24 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         validate_input(args.input_file, allow_oversize=args.auto_split)
+        if args.language not in VALIDATED_LANGUAGES[args.model]:
+            print(
+                "情報: --model "
+                f"{args.model} で --language {args.language} はこのプロジェクトではまだ実データで"
+                "検証されていません。"
+            )
         size = args.input_file.stat().st_size
         if args.auto_split and size > MAX_FILE_SIZE:
             destination = args.output_dir if args.output_dir is not None else Path.cwd()
-            config = None if args.split_only else load_config()
+            config = None if args.split_only else load_config(args.model)
             result = run_long_audio(
                 args.input_file,
                 destination,
                 args.target_size_mb * 1024 * 1024,
                 args.split_only,
                 config,
+                args.language,
+                args.model,
             )
             if result is None:
                 return 0
@@ -1259,9 +1449,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.split_only:
                 return 0
 
-        config = load_config()
+        config = load_config(args.model)
         raw_path, markdown_path = transcribe(
-            args.input_file, config, output_dir=args.output_dir
+            args.input_file,
+            config,
+            output_dir=args.output_dir,
+            language=args.language,
+            model=args.model,
         )
     except TranscriptionError as exc:
         print(f"エラー: {exc}", file=sys.stderr)

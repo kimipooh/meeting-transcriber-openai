@@ -17,10 +17,12 @@ The default output directory is the current working directory, not the location 
 ```text
 meeting.raw.json
 meeting.transcript.md
+meeting.meta.json
 ```
 
 - `*.raw.json` is the unmodified Azure API response and the source of truth for reprocessing and verification.
 - `*.transcript.md` is the normal transcript, using speaker IDs and start times when diarized segments are available.
+- `*.meta.json` is generated for the single-file transcription path and records the input, API settings, and output filenames.
 
 Use `--output-dir` to choose a destination; a missing directory is created.
 
@@ -47,8 +49,17 @@ These post-processing operations never change the raw JSON or original `*.transc
 | `--auto-split` | Explicitly split and process audio over 25 MB | Disabled |
 | `--target-size-mb TARGET_SIZE_MB` | Set the target chunk size; requires `--auto-split` | `20` |
 | `--split-only` | Only split and create a manifest, without an API request; requires `--auto-split` | Disabled |
+| `--language LANG` | Set a lowercase two-letter ISO 639-1 input language code | `ja` |
+| `--model MODEL` | Select `gpt-4o-transcribe-diarize` or non-diarizing `gpt-transcribe` | `gpt-4o-transcribe-diarize` |
+
+| Model | Diarization | Intended use |
+| --- | --- | --- |
+| `gpt-4o-transcribe-diarize` | Yes | Speaker-aware transcription; Japanese is the primary validated use, and English has also been tested with real audio |
+| `gpt-transcribe` | No | Multilingual original-language transcription |
 
 With input at or below 25 MB, `--auto-split` retains the existing single-file path. With `--split-only` too, it exits without calling the API.
+
+`--language` is an input-language hint, not an output-language lock. `gpt-transcribe` requires a separate Azure deployment configured as `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` and does not provide speaker diarization.
 
 ## Next features
 
