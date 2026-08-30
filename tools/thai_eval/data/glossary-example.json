@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "language": "th",
+  "terms": [
+    {"id": "wat", "source_text": "วัด", "category": "place", "variants": [], "translation_en": "temple", "translation_ja": "寺院", "notes": null},
+    {"id": "changwat", "source_text": "จังหวัด", "category": "place", "variants": [], "translation_en": "province", "translation_ja": "県", "notes": null}
+  ]
+}
