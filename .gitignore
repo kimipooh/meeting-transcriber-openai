@@ -9,6 +9,11 @@ __pycache__/
 output/*
 !output/.gitkeep
 
+# Research source data
+/input/*
+!/input/.gitkeep
+/data/
+
 docs/research/
 
 # Internal / non-public documentation
@@ -37,6 +42,22 @@ meeting*.txt
 meeting*.md
 meeting*.json
 *.speakers.txt
+
+# Audio and video
+*.m4a
+*.wav
+*.mp3
+*.mp4
+*.mov
+
+# Transcription results
+*.raw.json
+*.meta.json
+*.merged.json
+*.manifest.json
+*.transcript.md
+*.transcript.named.md
+*.chunks/
 
 # Python
 venv/

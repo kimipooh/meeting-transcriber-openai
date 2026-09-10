@@ -96,6 +96,19 @@ APIレスポンス構造を過度に決め打ちせず、生JSONの保存と現�
 
 認証情報をコードへ埋め込まず、ログやエラーメッセージにも出力しないでください。`.gitignore` の `.env` と `docs/research/api-info.pdf` の除外を維持し、APIキーや認証情報を含むファイルを強制追加しないでください。
 
+## Research data and public repository safety
+
+このリポジトリは公開リポジトリです。次を守ってください。
+
+- 実音声、動画、文字起こし本文、インタビュー情報、raw API response、metadata、実験入力、未公開辞書・コーパスをGit管理しない。
+- `docs/experiments` には匿名化・集計した結果だけを置く。
+- 実ファイル名、対象者情報、発言内容、ローカル絶対パス、実endpoint、deployment、API keyを公開文書へ書かない。
+- `data/` と `input/` はローカル研究データ用として扱う。
+- commit前とpush前に、untracked、staged diff、outgoing commitsを確認する。
+- 研究データが存在するworktreeでは `git add .` と `git add -A` を使わない。stageするファイルは個別に指定する。
+- 機密情報が履歴に入った場合は、勝手に履歴を書き換えず停止・報告する。
+- 元データは明示的な指示なしに変更しない。
+
 ## Testing
 
 変更時には少なくとも次を実行してください。
