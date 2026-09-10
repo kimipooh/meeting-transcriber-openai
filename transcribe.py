@@ -36,7 +36,7 @@ MODEL_INFO: dict[str, dict[str, Any]] = {
         "diarization": False,
         "response_format": "json",
         "send_chunking_strategy": False,
-        # prompt support is intentionally reserved for a future extension.
+        # Prompt guidance is opt-in and is omitted unless explicitly supplied.
     },
 }
 MAX_FILE_SIZE = 25 * 1024 * 1024
@@ -433,7 +433,7 @@ def build_chunks(
     source: Path,
     output_dir: Path,
     target_size_bytes: int,
-    language: str = "ja",
+    language: str | None = "ja",
     model: str = DEFAULT_MODEL,
 ) -> dict[str, Any]:
     """Split a long source and return a new pending manifest."""
@@ -495,9 +495,11 @@ def build_chunks(
     api = {
         "model": model,
         "api_version": API_VERSION,
-        "language": language,
+        "language_mode": "auto" if language is None else "single",
         "response_format": MODEL_INFO[model]["response_format"],
     }
+    if language is not None:
+        api["language"] = language
     if MODEL_INFO[model]["send_chunking_strategy"]:
         api["chunking_strategy"] = "auto"
     return {
@@ -775,8 +777,9 @@ def write_named_markdown(
 def post_transcription(
     input_path: Path,
     config: dict[str, str],
-    language: str = "ja",
+    language: str | None = "ja",
     model: str = DEFAULT_MODEL,
+    prompt: str | None = None,
 ) -> tuple[bytes, Any]:
     """POST one audio file and return the exact body bytes plus parsed JSON."""
     url = build_url(
@@ -786,11 +789,14 @@ def post_transcription(
     model_info = MODEL_INFO[model]
     data = {
         "model": model,
-        "language": language,
         "response_format": model_info["response_format"],
     }
+    if language is not None:
+        data["language"] = language
     if model_info["send_chunking_strategy"]:
         data["chunking_strategy"] = "auto"
+    if prompt:
+        data["prompt"] = prompt
 
     try:
         with input_path.open("rb") as audio_file:
@@ -1032,10 +1038,11 @@ def write_merged_outputs(
 def write_transcription_metadata(
     input_path: Path,
     output_dir: Path | None,
-    language: str,
+    language: str | None,
     model: str,
     raw_path: Path,
     markdown_path: Path,
+    prompt: str | None = None,
 ) -> Path:
     """Write metadata for a single-file transcription without a BOM."""
     metadata_path = derived_output_path(input_path, ".meta.json", output_dir)
@@ -1057,7 +1064,7 @@ def write_transcription_metadata(
             "type": "azure_openai_transcription",
             "model": model,
             "api_version": API_VERSION,
-            "language": language,
+            "language_mode": "auto" if language is None else "single",
             "response_format": MODEL_INFO[model]["response_format"],
             "diarization_available": MODEL_INFO[model]["diarization"],
         },
@@ -1066,8 +1073,12 @@ def write_transcription_metadata(
             "transcript_markdown": markdown_path.name,
         },
     }
+    if language is not None:
+        metadata["api"]["language"] = language
     if MODEL_INFO[model]["send_chunking_strategy"]:
         metadata["api"]["chunking_strategy"] = "auto"
+    if prompt is not None:
+        metadata["api"]["prompt"] = prompt
     try:
         metadata_path.parent.mkdir(parents=True, exist_ok=True)
         metadata_path.write_text(
@@ -1085,11 +1096,12 @@ def transcribe(
     input_path: Path,
     config: dict[str, str],
     output_dir: Path | None = None,
-    language: str = "ja",
+    language: str | None = "ja",
     model: str = DEFAULT_MODEL,
+    prompt: str | None = None,
 ) -> tuple[Path, Path]:
     response_bytes, payload = post_transcription(
-        input_path, config, language=language, model=model
+        input_path, config, language=language, model=model, prompt=prompt
     )
 
     raw_path, markdown_path = output_paths(input_path, output_dir)
@@ -1102,7 +1114,13 @@ def transcribe(
         encoding="utf-8-sig",
     )
     write_transcription_metadata(
-        input_path, output_dir, language, model, raw_path, markdown_path
+        input_path,
+        output_dir,
+        language,
+        model,
+        raw_path,
+        markdown_path,
+        prompt=prompt,
     )
     return raw_path, markdown_path
 
@@ -1138,8 +1156,13 @@ def process_chunks(
         audio_path = manifest_dir / str(chunk["audio_path"])
         raw_path = manifest_dir / str(chunk["raw_json_path"])
         try:
-            language = manifest.get("api", {}).get("language", "ja")
-            model = manifest.get("api", {}).get("model", DEFAULT_MODEL)
+            api_settings = manifest.get("api", {})
+            language = (
+                None
+                if api_settings.get("language_mode") == "auto"
+                else api_settings.get("language", "ja")
+            )
+            model = api_settings.get("model", DEFAULT_MODEL)
             response_bytes, _ = post_transcription(
                 audio_path, config, language=language, model=model
             )
@@ -1186,7 +1209,7 @@ def run_long_audio(
     target_size_bytes: int,
     split_only: bool,
     config: dict[str, str] | None,
-    language: str = "ja",
+    language: str | None = "ja",
     model: str = DEFAULT_MODEL,
 ) -> tuple[Path, Path] | None:
     """Run locked split/resume/transcribe/merge processing for oversized audio."""
@@ -1203,11 +1226,18 @@ def run_long_audio(
             manifest = build_chunks(source, output_dir, target_size_bytes, language, model)
             save_manifest(manifest_path, manifest)
         if manifest.get("source", {}).get("sha256") == source_sha256:
-            manifest_language = manifest.get("api", {}).get("language")
-            if manifest_language != language:
+            manifest_api = manifest.get("api", {})
+            manifest_language_mode = manifest_api.get("language_mode", "single")
+            language_mode = "auto" if language is None else "single"
+            manifest_language = manifest_api.get("language")
+            if (
+                manifest_language_mode != language_mode
+                or (language_mode == "single" and manifest_language != language)
+            ):
                 raise TranscriptionError(
                     "既存manifestの言語設定"
-                    f"({manifest_language})と指定言語({language})が一致しません。"
+                    f"({manifest_language_mode}: {manifest_language})と指定言語設定"
+                    f"({language_mode}: {language})が一致しません。"
                     "同じ言語で再実行するか、別の --output-dir を指定してください。"
                 )
             manifest_model = manifest.get("api", {}).get("model", DEFAULT_MODEL)
@@ -1257,11 +1287,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=20,
         help="分割時の1chunkの目標サイズMB（既定: 20、--auto-split必須）",
     )
-    parser.add_argument(
+    language_group = parser.add_mutually_exclusive_group()
+    language_group.add_argument(
         "--language",
         type=str,
         default="ja",
         help="ISO 639-1の2文字言語コード（既定: ja）",
+    )
+    language_group.add_argument(
+        "--auto-detect-language",
+        action="store_true",
+        help="language欄を送信せずAPIの自動言語判定を使う（gpt-transcribeのみ）",
     )
     parser.add_argument(
         "--model",
@@ -1293,6 +1329,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="merged JSONとspeaker mapへchunk間speaker matching候補を追記する",
     )
+    prompt_group = parser.add_mutually_exclusive_group()
+    prompt_group.add_argument(
+        "--prompt",
+        type=str,
+        help="Azure APIのprompt欄に渡す短い誘導テキスト（--auto-splitと併用不可）",
+    )
+    prompt_group.add_argument(
+        "--prompt-file",
+        type=Path,
+        help="--promptの内容をUTF-8テキストファイルから読み込む（--auto-splitと併用不可）",
+    )
     parser.add_argument(
         "--suggest-speaker-matches",
         action="store_true",
@@ -1319,7 +1366,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--target-size-mb は --auto-split と一緒に指定してください。")
     if not args.auto_split and args.split_only:
         parser.error("--split-only は --auto-split と一緒に指定してください。")
-    if not re.fullmatch(r"[a-z]{2}", args.language):
+    if args.auto_detect_language:
+        args.language = None
+    if args.language is not None and not re.fullmatch(r"[a-z]{2}", args.language):
         parser.error("--language は小文字ISO 639-1の2文字コードで指定してください。")
     language_was_explicit = any(
         item == "--language" or item.startswith("--language=")
@@ -1331,6 +1380,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         or args.annotate_speaker_matches is not None
     ):
         parser.error("--language は音声ファイルを直接処理する場合のみ指定してください。")
+    if args.auto_detect_language and (
+        args.export_speakers
+        or args.speaker_map is not None
+        or args.annotate_speaker_matches is not None
+    ):
+        parser.error("--auto-detect-language は音声ファイルを直接処理する場合のみ指定してください。")
+    if args.auto_detect_language and args.model != "gpt-transcribe":
+        parser.error("--auto-detect-language は --model gpt-transcribe と一緒に指定してください。")
     model_was_explicit = any(
         item == "--model" or item.startswith("--model=") for item in raw_arguments
     )
@@ -1340,6 +1397,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         or args.annotate_speaker_matches is not None
     ):
         parser.error("--model は音声ファイルを直接処理する場合のみ指定してください。")
+    if (args.prompt is not None or args.prompt_file is not None) and (
+        args.export_speakers
+        or args.speaker_map is not None
+        or args.annotate_speaker_matches is not None
+    ):
+        parser.error("--prompt / --prompt-file は音声ファイルを直接処理する場合のみ指定してください。")
+    if (args.prompt is not None or args.prompt_file is not None) and args.auto_split:
+        parser.error("--prompt / --prompt-file は --auto-split と併用できません。")
+    if args.prompt is not None and not args.prompt.strip():
+        parser.error("--prompt の内容が空です。")
     threshold_was_explicit = any(
         item in ("--speaker-auto-threshold", "--speaker-suggest-threshold", "--speaker-auto-margin")
         or item.startswith("--speaker-auto-threshold=")
@@ -1419,7 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         validate_input(args.input_file, allow_oversize=args.auto_split)
-        if args.language not in VALIDATED_LANGUAGES[args.model]:
+        if args.language is not None and args.language not in VALIDATED_LANGUAGES[args.model]:
             print(
                 "情報: --model "
                 f"{args.model} で --language {args.language} はこのプロジェクトではまだ実データで"
@@ -1450,12 +1517,25 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
         config = load_config(args.model)
+        prompt_text: str | None = None
+        if args.prompt is not None:
+            prompt_text = args.prompt
+        elif args.prompt_file is not None:
+            try:
+                prompt_text = args.prompt_file.read_text(encoding="utf-8").rstrip("\n")
+            except OSError as exc:
+                raise TranscriptionError(
+                    f"--prompt-file の読み込みに失敗しました: {args.prompt_file}: {exc}"
+                ) from exc
+            if not prompt_text.strip():
+                raise TranscriptionError(f"--prompt-file の内容が空です: {args.prompt_file}")
         raw_path, markdown_path = transcribe(
             args.input_file,
             config,
             output_dir=args.output_dir,
             language=args.language,
             model=args.model,
+            prompt=prompt_text,
         )
     except TranscriptionError as exc:
         print(f"エラー: {exc}", file=sys.stderr)

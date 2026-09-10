@@ -21,7 +21,7 @@ Quality is not guaranteed to be uniform across all languages, so check represent
 | `gpt-4o-transcribe-diarize` | Yes | Speaker-distinguished meetings and interviews |
 | `gpt-transcribe` | No | Multilingual original-language transcription |
 
-Set the input-language hint with `--language` (default: `ja`). It does not fix the output language. The implementation accepts lowercase two-letter ISO 639-1 language codes.
+Set the input-language hint with `--language` (default: `ja`). It does not fix the output language. The implementation accepts lowercase two-letter ISO 639-1 language codes. With `gpt-transcribe`, `--auto-detect-language` omits `language`, `languages`, and `languages[]` from the API request. `--prompt` or `--prompt-file` can add optional context, but a prompt is only guidance and does not guarantee the detected language or transcription accuracy.
 
 ## Key features
 
@@ -64,6 +64,17 @@ By default, output is created in the current working directory. For multilingual
 ```bash
 python transcribe.py meeting.m4a --language th --model gpt-transcribe
 ```
+
+To let `gpt-transcribe` detect the language without sending a language parameter, use:
+
+```bash
+python transcribe.py meeting.m4a \
+  --model gpt-transcribe \
+  --auto-detect-language \
+  --prompt "Optional context for the transcription"
+```
+
+In the September 10, 2026 experiment, Azure OpenAI `2025-04-01-preview` rejected both `language=lo` and the tested `languages[]=lo` form. Automatic detection misidentified one recording as Thai. A Lao prompt made the output use Lao script, but the content was not meaningful and was rejected for research use. For a separate Vietnamese recording, automatic detection returned `vi` and produced a coherent Vietnamese interview despite the incorrect Lao prompt; it remains a candidate for use only after a Vietnamese-language researcher compares it with the original audio. Script choice alone is not evidence of a successful transcription. See the [anonymized language-detection experiment record](docs/experiments/transcription-language-detection-20260910.md).
 
 Create a human-reviewable mapping from the JSON file preserving the original API response (or the merged JSON file for long audio).
 

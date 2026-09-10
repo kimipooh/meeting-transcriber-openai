@@ -61,6 +61,8 @@ With input at or below 25 MB, `--auto-split` retains the existing single-file pa
 
 `--language` is an input-language hint, not an output-language lock. `gpt-transcribe` requires a separate Azure deployment configured as `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` and does not provide speaker diarization.
 
+Prompts are not used by default. `--prompt` / `--prompt-file` are optional experimental research features and do not guarantee improved accuracy.
+
 ## Next features
 
 - [Speaker diarization and long audio](speaker-diarization.md): chunks, speaker IDs, and mapping

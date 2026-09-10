@@ -43,6 +43,32 @@ class MultilingualTests(unittest.TestCase):
                 },
             )
 
+    def test_post_transcription_omits_prompt_when_not_given(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            audio = Path(temporary_dir) / "meeting.m4a"
+            audio.write_bytes(b"audio")
+            with mock.patch("transcribe.requests.post", return_value=FakeResponse()) as post:
+                transcribe.post_transcription(audio, CONFIG)
+            self.assertNotIn("prompt", post.call_args.kwargs["data"])
+
+    def test_post_transcription_sends_prompt(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            audio = Path(temporary_dir) / "meeting.m4a"
+            audio.write_bytes(b"audio")
+            prompt = "Important Thai terms:\nวัด"
+            with mock.patch("transcribe.requests.post", return_value=FakeResponse()) as post:
+                transcribe.post_transcription(audio, CONFIG, prompt=prompt)
+            self.assertEqual(
+                post.call_args.kwargs["data"],
+                {
+                    "model": "gpt-4o-transcribe-diarize",
+                    "language": "ja",
+                    "response_format": "diarized_json",
+                    "chunking_strategy": "auto",
+                    "prompt": prompt,
+                },
+            )
+
     def test_post_transcription_uses_requested_language(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             audio = Path(temporary_dir) / "meeting.m4a"
@@ -67,6 +93,29 @@ class MultilingualTests(unittest.TestCase):
                 {"model": "gpt-transcribe", "language": "th", "response_format": "json"},
             )
 
+    def test_post_transcription_auto_detection_omits_language_fields(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            audio = Path(temporary_dir) / "meeting.m4a"
+            audio.write_bytes(b"audio")
+            prompt = (
+                "The audio is in Lao. Transcribe the speech in the original Lao "
+                "language using Lao script."
+            )
+            with mock.patch("transcribe.requests.post", return_value=FakeResponse()) as post:
+                transcribe.post_transcription(
+                    audio,
+                    CONFIG,
+                    language=None,
+                    model="gpt-transcribe",
+                    prompt=prompt,
+                )
+            data = post.call_args.kwargs["data"]
+            self.assertNotIn("language", data)
+            self.assertNotIn("languages", data)
+            self.assertNotIn("languages[]", data)
+            self.assertEqual(data["prompt"], prompt)
+            self.assertEqual(data["model"], "gpt-transcribe")
+
     def test_parse_args_rejects_invalid_model_and_model_with_post_processing(self):
         with self.assertRaises(SystemExit):
             transcribe.parse_args(["meeting.m4a", "--model", "unknown"])
@@ -74,6 +123,31 @@ class MultilingualTests(unittest.TestCase):
             transcribe.parse_args(
                 ["meeting.raw.json", "--export-speakers", "--model", "gpt-transcribe"]
             )
+
+    def test_parse_args_rejects_incompatible_prompt_options(self):
+        cases = (
+            ["meeting.m4a", "--prompt", "x", "--prompt-file", "y"],
+            ["meeting.m4a", "--prompt", "x", "--auto-split"],
+            ["meeting.m4a", "--prompt", "   "],
+            ["meeting.raw.json", "--prompt", "x", "--export-speakers"],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
+                transcribe.parse_args(arguments)
+
+    def test_parse_args_language_modes_and_invalid_combinations(self):
+        args = transcribe.parse_args(
+            ["meeting.m4a", "--model", "gpt-transcribe", "--auto-detect-language"]
+        )
+        self.assertIsNone(args.language)
+        self.assertTrue(args.auto_detect_language)
+        cases = (
+            ["meeting.m4a", "--language", "lo", "--auto-detect-language"],
+            ["meeting.m4a", "--auto-detect-language"],
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
+                transcribe.parse_args(arguments)
 
     def test_load_config_uses_model_specific_deployment_variable(self):
         environment = {
@@ -131,6 +205,32 @@ class MultilingualTests(unittest.TestCase):
                     source, directory / "output", transcribe.TARGET_SIZE_BYTES, "lo"
                 )
             self.assertEqual(manifest["api"]["language"], "lo")
+            self.assertEqual(manifest["api"]["language_mode"], "single")
+
+    def test_build_chunks_records_auto_language_detection(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "meeting.m4a"
+            source.write_bytes(b"source")
+            chunk = directory / "output/meeting.chunks/meeting.c001.m4a"
+
+            def fake_split(*_args):
+                chunk.parent.mkdir(parents=True, exist_ok=True)
+                chunk.write_bytes(b"chunk")
+                return [chunk], ["ffmpeg", "-i", str(source), str(chunk)]
+
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.probe_duration", return_value=60.0
+            ), mock.patch("transcribe._run_split_audio", side_effect=fake_split):
+                manifest = transcribe.build_chunks(
+                    source,
+                    directory / "output",
+                    transcribe.TARGET_SIZE_BYTES,
+                    None,
+                    "gpt-transcribe",
+                )
+            self.assertEqual(manifest["api"]["language_mode"], "auto")
+            self.assertNotIn("language", manifest["api"])
 
     def test_resume_language_mismatch_leaves_manifest_unchanged(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
@@ -181,6 +281,37 @@ class MultilingualTests(unittest.TestCase):
             self.assertIsNotNone(result)
             process.assert_called_once()
 
+    def test_resume_auto_language_mode_processes_normally(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "meeting.m4a"
+            source.write_bytes(b"source")
+            manifest = {
+                "source": {"sha256": transcribe.sha256_file(source)},
+                "api": {"language_mode": "auto", "model": "gpt-transcribe"},
+                "chunks": [],
+            }
+            transcribe.save_manifest(directory / "meeting.manifest.json", manifest)
+            merged = {"text": "done", "segments": []}
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.process_chunks"
+            ) as process, mock.patch(
+                "transcribe.merge_chunk_results", return_value=merged
+            ), mock.patch("transcribe.write_merged_outputs", return_value=(
+                directory / "meeting.merged.json", directory / "meeting.transcript.md"
+            )):
+                result = transcribe.run_long_audio(
+                    source,
+                    directory,
+                    transcribe.TARGET_SIZE_BYTES,
+                    False,
+                    CONFIG,
+                    None,
+                    "gpt-transcribe",
+                )
+            self.assertIsNotNone(result)
+            process.assert_called_once()
+
     def test_process_chunks_uses_manifest_language_without_new_parameter(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             directory = Path(temporary_dir)
@@ -206,6 +337,32 @@ class MultilingualTests(unittest.TestCase):
                 transcribe.process_chunks(manifest_path, manifest, "source-sha", CONFIG)
             self.assertEqual(post.call_args.kwargs["language"], "th")
 
+    def test_process_chunks_uses_auto_language_mode(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            audio = directory / "meeting.chunks/meeting.c001.m4a"
+            audio.parent.mkdir()
+            audio.write_bytes(b"audio")
+            manifest_path = directory / "meeting.manifest.json"
+            manifest = {
+                "source": {"sha256": "source-sha"},
+                "api": {"language_mode": "auto", "model": "gpt-transcribe"},
+                "chunks": [{
+                    "index": 1, "id": "c001", "audio_path": str(audio.relative_to(directory)),
+                    "audio_sha256": transcribe.sha256_file(audio),
+                    "raw_json_path": "meeting.chunks/meeting.c001.raw.json",
+                    "offset_seconds": 0, "duration_seconds": 1, "status": "pending",
+                    "started_at": None, "completed_at": None, "attempts": 0, "error": None,
+                }],
+            }
+            transcribe.save_manifest(manifest_path, manifest)
+            with mock.patch(
+                "transcribe.post_transcription", return_value=(b'{"text":"done"}', {"text": "done"})
+            ) as post:
+                transcribe.process_chunks(manifest_path, manifest, "source-sha", CONFIG)
+            self.assertIsNone(post.call_args.kwargs["language"])
+            self.assertEqual(post.call_args.kwargs["model"], "gpt-transcribe")
+
     def test_single_file_metadata_has_expected_content_and_no_bom(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             directory = Path(temporary_dir)
@@ -230,6 +387,55 @@ class MultilingualTests(unittest.TestCase):
             self.assertEqual(metadata["outputs"]["raw_json"], raw_path.name)
             self.assertEqual(metadata["outputs"]["transcript_markdown"], markdown_path.name)
             self.assertIn("ไทย", markdown_path.read_text(encoding="utf-8-sig"))
+
+    def test_write_transcription_metadata_records_prompt_only_when_given(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            audio = directory / "meeting.m4a"
+            raw_path = directory / "meeting.raw.json"
+            markdown_path = directory / "meeting.transcript.md"
+            audio.write_bytes(b"audio")
+            transcribe.write_transcription_metadata(
+                audio, directory, "th", transcribe.DEFAULT_MODEL, raw_path, markdown_path
+            )
+            metadata_path = directory / "meeting.meta.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertNotIn("prompt", metadata["api"])
+            prompt = "Important Thai terms:\nวัด"
+            transcribe.write_transcription_metadata(
+                audio,
+                directory,
+                "th",
+                transcribe.DEFAULT_MODEL,
+                raw_path,
+                markdown_path,
+                prompt=prompt,
+            )
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual(metadata["api"]["prompt"], prompt)
+
+    def test_write_transcription_metadata_records_auto_language_mode(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            audio = directory / "meeting.m4a"
+            raw_path = directory / "meeting.raw.json"
+            markdown_path = directory / "meeting.transcript.md"
+            audio.write_bytes(b"audio")
+            transcribe.write_transcription_metadata(
+                audio,
+                directory,
+                None,
+                "gpt-transcribe",
+                raw_path,
+                markdown_path,
+                prompt="Lao prompt",
+            )
+            metadata = json.loads(
+                (directory / "meeting.meta.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(metadata["api"]["language_mode"], "auto")
+            self.assertNotIn("language", metadata["api"])
+            self.assertEqual(metadata["api"]["prompt"], "Lao prompt")
 
     def test_plain_transcription_writes_plain_markdown_and_metadata(self):
         with tempfile.TemporaryDirectory() as temporary_dir:

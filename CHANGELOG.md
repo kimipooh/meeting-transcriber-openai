@@ -4,6 +4,14 @@ All notable changes to this repository will be documented in this file.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Added `--auto-detect-language` for `gpt-transcribe`, omitting language parameters from API requests and recording `language_mode` in single-file metadata and long-audio manifests.
+- Added opt-in `--prompt` and `--prompt-file` transcription guidance, including prompt metadata and validation for incompatible or empty inputs.
+- Added an anonymized September 10, 2026 experiment record documenting rejected Lao language parameters, unreliable script-only prompt results, and a Vietnamese `vi` auto-detection result requiring expert review before research use.
+
 ## [1.3.0] - 2026-08-23
 
 ### Added

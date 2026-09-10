@@ -22,7 +22,7 @@
 | `gpt-4o-transcribe-diarize` | あり | 話者を区別した会議・インタビューの文字起こし |
 | `gpt-transcribe` | なし | 多言語音声の原言語文字起こし |
 
-`--language`（既定: `ja`）は入力音声の言語を API に伝えるための指定であり、出力言語を固定するものではありません。実装は小文字2文字の ISO 639-1 言語コードを受け付けます。
+`--language`（既定: `ja`）は入力音声の言語を API に伝えるための指定であり、出力言語を固定するものではありません。実装は小文字2文字の ISO 639-1 言語コードを受け付けます。`gpt-transcribe` で `--auto-detect-language` を指定すると、API requestに `language`、`languages`、`languages[]` のいずれも送信しません。`--prompt` または `--prompt-file` で補助情報を指定できますが、promptはあくまで補助であり、言語判定や文字起こし精度を保証しません。
 
 ## 主な機能
 
@@ -65,6 +65,17 @@ python transcribe.py meeting.m4a
 ```bash
 python transcribe.py meeting.m4a --language th --model gpt-transcribe
 ```
+
+言語パラメータを送信せず `gpt-transcribe` の自動言語判定を使う場合は、次のように指定します。
+
+```bash
+python transcribe.py meeting.m4a \
+  --model gpt-transcribe \
+  --auto-detect-language \
+  --prompt "文字起こしのための任意の補助情報"
+```
+
+2026年9月10日の実験では、Azure OpenAI `2025-04-01-preview` は `language=lo` と、検証した `languages[]=lo` の両方を拒否しました。自動判定では、ある音声をタイ語と誤認しました。Lao promptを加えるとラオ文字が生成されましたが、内容は意味をなさず、研究利用には不採用としました。別のベトナム語音声では、誤ったLao promptにもかかわらず自動判定が `vi` を返し、一貫性のあるベトナム語インタビューが出力されましたが、利用候補とするにはベトナム語を理解する研究者による原音声との照合が必要です。文字種だけでは文字起こしの成功を判定できません。詳細は[匿名化した言語判定実験記録](docs/experiments/transcription-language-detection-20260910.md)を参照してください。
 
 話者分離結果から人手確認用の対応表を作るには、元の API 応答を保持する JSON 形式のファイル（長時間音声では統合済みの JSON 形式ファイル）を指定します。
 

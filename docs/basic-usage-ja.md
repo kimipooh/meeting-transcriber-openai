@@ -61,6 +61,8 @@ python transcribe.py meeting.raw.json --speaker-map meeting.speakers.txt
 
 `--language` は入力言語のヒントであり、出力言語を固定しません。`gpt-transcribe` には別の Azure deployment と `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` の設定が必要で、話者分離には対応しません。
 
+既定では prompt を使いません。`--prompt` / `--prompt-file` は任意の実験的な研究用機能であり、精度向上を保証しません。
+
 ## 次の機能
 
 - [話者分離と長時間音声](speaker-diarization-ja.md): chunk、speaker ID、mapping の流れ
