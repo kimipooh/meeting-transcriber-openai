@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from contextlib import redirect_stdout
 
 import transcribe
 
@@ -32,12 +34,99 @@ class LongAudioWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_dir:
             source = Path(temporary_dir) / "short.m4a"
             source.write_bytes(b"short")
-            with mock.patch("transcribe.post_transcription") as post:
+            output = io.StringIO()
+            with redirect_stdout(output), mock.patch("transcribe.probe_duration", return_value=1200.0), mock.patch(
+                "transcribe.post_transcription"
+            ) as post, mock.patch("transcribe.run_long_audio") as long_audio:
                 result = transcribe.main(
                     [str(source), "--auto-split", "--split-only"]
                 )
             self.assertEqual(result, 0)
+            self.assertIn("入力ファイルは25MB以下かつ1200秒以下のため分割は不要です。", output.getvalue())
             post.assert_not_called()
+            long_audio.assert_not_called()
+
+    def test_plain_model_small_auto_split_keeps_existing_no_split_message(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            source = Path(temporary_dir) / "plain.m4a"
+            source.write_bytes(b"audio")
+            output = io.StringIO()
+            with redirect_stdout(output), mock.patch("transcribe.probe_duration") as probe:
+                result = transcribe.main([
+                    str(source), "--model", "gpt-transcribe", "--auto-split", "--split-only"
+                ])
+            self.assertEqual(result, 0)
+            self.assertIn("入力ファイルは25MB以下のため分割は不要です。", output.getvalue())
+            probe.assert_not_called()
+
+    def test_small_but_long_auto_split_uses_long_path(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            source = Path(temporary_dir) / "long.m4a"
+            source.write_bytes(b"audio")
+            with mock.patch("transcribe.probe_duration", return_value=1800.0), mock.patch(
+                "transcribe.run_long_audio", return_value=None
+            ) as long_audio, mock.patch("transcribe.post_transcription") as post:
+                result = transcribe.main([str(source), "--auto-split", "--split-only"])
+            self.assertEqual(result, 0)
+            long_audio.assert_called_once()
+            post.assert_not_called()
+
+    def test_plain_model_small_auto_split_does_not_probe_duration(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            source = Path(temporary_dir) / "plain.m4a"
+            source.write_bytes(b"audio")
+            with mock.patch("transcribe.probe_duration") as probe, mock.patch(
+                "transcribe.run_long_audio"
+            ) as long_audio:
+                result = transcribe.main([str(source), "--model", "gpt-transcribe",
+                                          "--auto-split", "--split-only"])
+            self.assertEqual(result, 0)
+            probe.assert_not_called()
+            long_audio.assert_not_called()
+
+    def test_resume_rejects_overlong_pending_chunk_without_changes(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "meeting.m4a"
+            source.write_bytes(b"source")
+            manifest_path, manifest, _ = self.make_process_manifest(directory)
+            manifest["source"]["sha256"] = transcribe.sha256_file(source)
+            manifest["chunks"][2]["duration_seconds"] = 1800.0
+            transcribe.save_manifest(manifest_path, manifest)
+            before = {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+            for split_only in (True, False):
+                with self.subTest(split_only=split_only), mock.patch(
+                    "transcribe.require_ffmpeg"
+                ), mock.patch("transcribe.post_transcription") as post, mock.patch(
+                    "transcribe.build_chunks"
+                ) as build:
+                    with self.assertRaisesRegex(transcribe.TranscriptionError,
+                                                r"c003.*1800.*1500.*--output-dir"):
+                        transcribe.run_long_audio(
+                            source, directory, transcribe.TARGET_SIZE_BYTES,
+                            split_only, None if split_only else {},
+                        )
+                post.assert_not_called()
+                build.assert_not_called()
+                self.assertEqual(before, {path: path.read_bytes() for path in directory.rglob("*") if path.is_file()})
+
+    def test_resume_allows_pending_chunk_within_api_limit(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "meeting.m4a"
+            source.write_bytes(b"source")
+            manifest_path, manifest, _ = self.make_process_manifest(directory)
+            manifest["source"]["sha256"] = transcribe.sha256_file(source)
+            manifest["chunks"][2]["duration_seconds"] = 1400.0
+            transcribe.save_manifest(manifest_path, manifest)
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.process_chunks"
+            ) as process, mock.patch("transcribe.merge_chunk_results", return_value={"text": "ok"}), mock.patch(
+                "transcribe.write_merged_outputs", return_value=(directory / "meeting.merged.json", directory / "meeting.transcript.md")
+            ):
+                transcribe.run_long_audio(source, directory, transcribe.TARGET_SIZE_BYTES,
+                                          False, {})
+            process.assert_called_once()
 
     def test_ffmpeg_requirement_is_checked_only_for_oversize_auto_split(self):
         with tempfile.TemporaryDirectory() as temporary_dir:

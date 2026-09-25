@@ -35,7 +35,7 @@ Set the input-language hint with `--language` (default: `ja`). It does not fix t
 
 - Python 3.11 or later
 - Azure / Microsoft Foundry deployments, endpoint, and API key
-- `ffmpeg` / `ffprobe` when using `--auto-split` for audio over 25 MB or speaker matching
+- `ffmpeg` / `ffprobe` when using `--auto-split` for audio over 25 MB, diarized audio over 1200 seconds, or speaker matching
 
 ## Quick Start
 

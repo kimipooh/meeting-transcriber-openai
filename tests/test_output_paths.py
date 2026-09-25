@@ -54,8 +54,13 @@ class OutputPathCliTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+        script_root = working_dir / "script"
+        script_root.mkdir()
+        script_copy = script_root / "transcribe.py"
+        script_copy.write_bytes(TRANSCRIBE_SCRIPT.read_bytes())
+        (script_root / ".env").write_text("# test-only configuration\n", encoding="utf-8")
         script_link = working_dir / "transcribe.py"
-        script_link.symlink_to(TRANSCRIBE_SCRIPT)
+        script_link.symlink_to(script_copy)
         audio_path = working_dir / audio_name
         audio_path.write_bytes(b"fake audio")
 

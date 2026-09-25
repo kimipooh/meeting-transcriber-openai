@@ -14,6 +14,25 @@ import transcribe
     "ffmpeg and ffprobe are required",
 )
 class FfmpegSplitTests(unittest.TestCase):
+    def test_low_bitrate_long_audio_is_split_by_duration(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "synthetic.m4a"
+            generated = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+                 "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
+                 "-t", "3000", "-c:a", "aac", "-b:a", "8k", str(source)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            self.assertLessEqual(source.stat().st_size, transcribe.MAX_FILE_SIZE)
+            manifest = transcribe.build_chunks(source, directory / "out",
+                                               transcribe.TARGET_SIZE_BYTES)
+            self.assertLessEqual(manifest["split"]["chunk_seconds"], 1200)
+            self.assertGreater(len(manifest["chunks"]), 1)
+            self.assertTrue(all(chunk["duration_seconds"] <= 1500
+                                for chunk in manifest["chunks"]))
+
     def test_synthetic_audio_real_split_probe_and_offsets(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             directory = Path(temporary_dir)

@@ -36,7 +36,7 @@
 
 - Python 3.11 以降
 - Azure / Microsoft Foundry の deployment、endpoint、API key
-- `ffmpeg` / `ffprobe`（25 MB 超の `--auto-split` または話者照合を使う場合）
+- `ffmpeg` / `ffprobe`（25 MB 超または話者分離モデルで1200秒超の `--auto-split`、あるいは話者照合を使う場合）
 
 ## Quick Start
 

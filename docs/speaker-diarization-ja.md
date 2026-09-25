@@ -22,7 +22,7 @@ python transcribe.py meeting.raw.json --speaker-map meeting.speakers.txt
 
 `*.raw.json` と元の `*.transcript.md` は変更されず、`*.transcript.named.md` が生成されます。名前が空の ID は speaker ID のまま出力されます。
 
-## 25 MB を超える長時間音声
+## 長時間音声
 
 Azure API の1リクエストあたり 25 MB 上限は残ります。`--auto-split` を明示すると、ローカルで chunk を作り、各 chunk を逐次送信して統合します。
 
@@ -30,7 +30,7 @@ Azure API の1リクエストあたり 25 MB 上限は残ります。`--auto-spl
 python transcribe.py meeting.m4a --auto-split
 ```
 
-既定の目標は 20 MB/chunk、絶対上限は 25 MB です。分割は実効 bytes/sec から時間幅を求め、60〜1800秒に制限して `ffmpeg -f segment -c copy` で行います。送信前に実サイズを検査し、自動再エンコードはしません。`--target-size-mb 18` のように目標を変更でき、`--split-only` は API 送信せず分割・manifest 作成のみを行います。
+既定の目標は 20 MB/chunk、サイズの絶対上限は 25 MB です。話者分離モデルでは25 MB以下でも1200秒超の入力を `--auto-split` で分割します。`ffmpeg -f segment -c copy` による計画上限は1200秒で、送信前に実サイズと ffprobe 実測時間（上限1500秒）を確認します。自動再エンコードはしません。`--target-size-mb 18` でサイズ目標を変更でき、`--split-only` は API 送信せず分割・manifest 作成のみを行います。未完了chunkが1500秒を超える既存manifestは送信前に停止するため、新しい `--output-dir` で再実行して既存結果を保全してください。
 
 ```text
 meeting.manifest.json
