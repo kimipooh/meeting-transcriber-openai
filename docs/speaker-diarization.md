@@ -22,7 +22,7 @@ python transcribe.py meeting.raw.json --speaker-map meeting.speakers.txt
 
 The `*.raw.json` and original `*.transcript.md` remain unchanged; the CLI writes `*.transcript.named.md`. IDs with empty names remain speaker IDs.
 
-## Long audio over 25 MB
+## Long audio
 
 The Azure API's 25 MB per-request limit remains in effect. With explicit `--auto-split`, the CLI creates local chunks, posts them sequentially, and merges the results.
 
@@ -30,7 +30,7 @@ The Azure API's 25 MB per-request limit remains in effect. With explicit `--auto
 python transcribe.py meeting.m4a --auto-split
 ```
 
-The default target is 20 MB per chunk and the absolute limit is 25 MB. The CLI derives a duration from effective bytes/second, clamps it to 60–1800 seconds, and uses `ffmpeg -f segment -c copy`. It checks actual sizes before upload and does not automatically re-encode. Use `--target-size-mb 18` to adjust the target; `--split-only` only splits and creates a manifest, without an API request.
+The default target is 20 MB per chunk and the absolute size limit is 25 MB. For the diarizing model, `--auto-split` also splits input under 25 MB when it exceeds 1200 seconds. The CLI plans chunks at up to 1200 seconds using `ffmpeg -f segment -c copy`, then checks actual size and ffprobe duration (at most 1500 seconds) before upload. It does not automatically re-encode. Use `--target-size-mb 18` to adjust the size target; `--split-only` only splits and creates a manifest, without an API request. Existing manifests with unfinished chunks over 1500 seconds stop before upload; rerun with a new `--output-dir` to preserve existing results.
 
 ```text
 meeting.manifest.json

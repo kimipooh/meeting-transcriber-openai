@@ -28,7 +28,63 @@ class ChunkPlanningTests(unittest.TestCase):
         result = transcribe.plan_chunk_seconds(
             1 * 1024 * 1024, 7200.0, transcribe.TARGET_SIZE_BYTES
         )
-        self.assertEqual(result, transcribe.MAX_CHUNK_SECONDS)
+        self.assertEqual(result, 1200)
+        self.assertEqual(
+            transcribe.plan_chunk_seconds(1 * 1024 * 1024, 7200.0,
+                                          transcribe.TARGET_SIZE_BYTES, "gpt-transcribe"),
+            transcribe.MAX_CHUNK_SECONDS,
+        )
+
+    def test_duration_overrun_retries_before_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "source.m4a"
+            source.write_bytes(b"source")
+            seconds = []
+
+            def fake_split(_source, chunk_dir, stem, ext, chunk_seconds):
+                seconds.append(chunk_seconds)
+                chunk_dir.mkdir(parents=True, exist_ok=True)
+                chunk = chunk_dir / f"{stem}.c001{ext}"
+                chunk.write_bytes(b"chunk")
+                return [chunk], ["ffmpeg", "-i", str(source), str(chunk)]
+
+            def fake_probe(path):
+                return 3000.0 if path == source else (1600.0 if len(seconds) == 1 else 1100.0)
+
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.probe_duration", side_effect=fake_probe
+            ), mock.patch("transcribe._run_split_audio", side_effect=fake_split):
+                manifest = transcribe.build_chunks(source, directory / "out",
+                                                   transcribe.TARGET_SIZE_BYTES)
+            self.assertEqual(seconds, [1200, 960])
+            self.assertEqual(manifest["split"]["attempt"], 2)
+            self.assertEqual(manifest["split"]["max_duration_seconds"], 1500)
+            self.assertEqual(manifest["chunks"][0]["duration_seconds"], 1100.0)
+
+    def test_duration_overrun_exhausts_attempts_before_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            directory = Path(temporary_dir)
+            source = directory / "source.m4a"
+            source.write_bytes(b"source")
+            calls = 0
+
+            def fake_split(_source, chunk_dir, stem, ext, _seconds):
+                nonlocal calls
+                calls += 1
+                chunk_dir.mkdir(parents=True, exist_ok=True)
+                chunk = chunk_dir / f"{stem}.c001{ext}"
+                chunk.write_bytes(b"chunk")
+                return [chunk], ["ffmpeg", "-i", str(source), str(chunk)]
+
+            with mock.patch("transcribe.require_ffmpeg"), mock.patch(
+                "transcribe.probe_duration", return_value=1800.0
+            ), mock.patch("transcribe._run_split_audio", side_effect=fake_split):
+                with self.assertRaisesRegex(transcribe.TranscriptionError, "1500秒"):
+                    transcribe.build_chunks(source, directory / "out",
+                                            transcribe.TARGET_SIZE_BYTES)
+            self.assertEqual(calls, transcribe.MAX_SPLIT_ATTEMPTS)
+            self.assertFalse((directory / "out/source.manifest.json").exists())
 
     def test_lower_clamp(self):
         result = transcribe.plan_chunk_seconds(

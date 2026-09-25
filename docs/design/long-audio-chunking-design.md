@@ -102,13 +102,13 @@
 ```text
 bytes_per_second = source_size_bytes / source_duration_seconds
 chunk_seconds    = floor(target_size_bytes / bytes_per_second)
-chunk_seconds    = clamp(chunk_seconds, MIN_CHUNK_SECONDS=60, MAX_CHUNK_SECONDS=1800)
+chunk_seconds    = clamp(chunk_seconds, MIN_CHUNK_SECONDS=60, model_plan_max_seconds)
 ```
 
 検証と再算出:
 
-1. 分割後、全chunkの実サイズを確認する。
-2. `MAX_FILE_SIZE`（25MB）を超えるchunkが1つでもあれば、`target_size_bytes` を 0.8 倍して**分割をやり直す**（この時点ではAPI未送信のため課金は発生しない）。
+1. 分割後、全chunkの実サイズと ffprobe 実測時間を確認する。
+2. `MAX_FILE_SIZE`（25MB）またはモデルのAPI時間上限を超えるchunkがあれば、目標サイズと計画chunk長を短くして**分割をやり直す**（この時点ではAPI未送信のため課金は発生しない）。
 3. 再試行は最大3回。3回で収まらない場合はエラーで停止し、手動での事前変換を案内する。
 
 理由:
@@ -121,7 +121,7 @@ chunk_seconds    = clamp(chunk_seconds, MIN_CHUNK_SECONDS=60, MAX_CHUNK_SECONDS=
 - A: WAVや高bitrate音源で確実に破綻する。破綻の検出がAPI送信時（＝課金発生後の可能性がある局面）になる。
 - B: `format.bit_rate` はコンテナによって欠損・不正確な場合がある。実測値の方が堅い。ただし `duration` 取得のためにffprobeは使用する。
 
-`MAX_CHUNK_SECONDS=1800`（30分）は動的に算出するchunk時間の最大値であり、30分固定分割ではない。20MBを目標に元音声の実効byte/secから算出し、分割後の実サイズを検証する。25MBを超えるchunkが生成された場合の再分割も維持する。
+現在は `gpt-4o-transcribe-diarize` の計画上限を1200秒、実APIで確認した時間上限を1500秒とする。`gpt-transcribe` は時間上限が未確認であり、従来の `MAX_CHUNK_SECONDS=1800` による計画クランプを維持する。20MBを目標に元音声の実効byte/secから算出し、分割後の実サイズ・時間を検証する。
 
 参考実測例として、約2時間7分・約87MBのM4Aでは、最大30分設定により5 chunkとなり、先頭4 chunkは約20.4〜20.6MBとなった。chunk数の削減により、chunk単位speaker IDの人手確認負担も軽減できる。
 
@@ -199,7 +199,7 @@ chunk_seconds    = clamp(chunk_seconds, MIN_CHUNK_SECONDS=60, MAX_CHUNK_SECONDS=
 
 - A: 利便性と引き換えに、コストと外部依存が暗黙化する。原則2・3に反する。
 
-なお `--auto-split` を指定しても入力が25MB以下の場合は分割せず、**現行の単一ファイル経路をそのまま使う**（manifestを作らない）。出力ファイル構成が入力サイズによって変わらないようにするため。
+現在は、話者分離モデルで入力が25MB以下でも ffprobe 実測が1200秒を超える場合、`--auto-split` により分割する。1200秒以下なら単一ファイル経路を使う。`gpt-transcribe` は従来どおりサイズだけで判定する。
 
 ### 2.7 manifestを最小構成にする vs resume可能な状態管理を持たせる
 
@@ -525,7 +525,7 @@ README には「同一人物には同じ名前を書けば1人として表示さ
 
 | オプション | 既定値 | 説明 |
 |---|---|---|
-| `--auto-split` | 無効 | 25MB超の音声をffmpegで分割して処理する。ffmpeg/ffprobeが必要 |
+| `--auto-split` | 無効 | 25MB超、または話者分離モデルで1200秒超の音声をffmpegで分割して処理する。ffmpeg/ffprobeが必要 |
 | `--target-size-mb N` | `20` | 分割時の1chunkの目標サイズ（MB）。`--auto-split` 指定時のみ有効 |
 | `--split-only` | 無効 | 分割とmanifest生成のみ行い、APIへ送信しない。chunk数とコスト見積もりの事前確認用。`--auto-split` 指定時のみ有効 |
 
@@ -540,9 +540,9 @@ README には「同一人物には同じ名前を書けば1人として表示さ
 ```text
 [1] 引数解析・設定読み込み
      └ --auto-split なし かつ 25MB超 → エラー（--auto-split を案内）して終了
-     └ --auto-split あり かつ 25MB以下 → 現行の単一ファイル経路（manifestなし）
+     └ --auto-split あり かつ 25MB以下・話者分離モデルで1200秒以下 → 単一ファイル経路（manifestなし）
 
-[2] --auto-split あり かつ 25MB超
+[2] --auto-split あり かつ 25MB超、または話者分離モデルで1200秒超
      ├ ffmpeg / ffprobe の存在確認（なければエラー）
      ├ <stem>.manifest.lock を O_EXCL で作成
      │   └ 既に存在 → エラー「別プロセスが処理中の可能性があります。…」で終了
@@ -686,7 +686,7 @@ ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:no
 | # | 未決事項 | 今回の暫定対応 | 確認方法 |
 |---|---|---|---|
 | 1 | 25MB上限が「ファイル本体」か「リクエストボディ全体」か | target 20MBのマージンで吸収 | 上限付近のファイルで実測 |
-| 2 | `gpt-4o-transcribe-diarize` の音声長上限（分単位）の有無 | `MAX_CHUNK_SECONDS = 1800`（30分）で安全側にクランプ | 15分・20分・30分のchunkで実測 |
+| 2 | `gpt-4o-transcribe-diarize` の音声長上限は実APIのHTTP 400で1500秒と確認済み。`gpt-transcribe` の時間上限は未確認 | 話者分離モデルは1200秒で計画し、分割後に1500秒以下を検証。`gpt-transcribe` の計画上限は従来どおり1800秒 | `gpt-transcribe` の時間上限は別途実APIで確認 |
 | 3 | `chunking_strategy=auto` のサーバー側挙動と、それがspeakerラベル付与に与える影響 | パラメータは現行のまま変更しない（`AGENTS.md` の指示） | 長めのchunkでラベルの一貫性を確認 |
 | 4 | speakerラベルの値域（`A`〜`Z` を超えた場合、既知話者名の指定機構の有無） | 文字列としてそのまま扱い、決め打ちしない | 5名以上が参加する音声で確認 |
 | 5 | レート制限（RPM / TPM）と429の発生条件 | 逐次送信で緩和。429時はfail-fastしてresumeに委ねる | 連続送信時のレスポンスヘッダを確認 |

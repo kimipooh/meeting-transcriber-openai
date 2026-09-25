@@ -24,25 +24,29 @@ from dotenv import load_dotenv
 API_VERSION = "2025-04-01-preview"
 DEFAULT_MODEL = "gpt-4o-transcribe-diarize"
 MODEL = DEFAULT_MODEL
+MAX_CHUNK_SECONDS = 1800
 MODEL_INFO: dict[str, dict[str, Any]] = {
     "gpt-4o-transcribe-diarize": {
         "deployment_env": "AZURE_FOUNDRY_DEPLOYMENT",
         "diarization": True,
         "response_format": "diarized_json",
         "send_chunking_strategy": True,
+        "api_max_duration_seconds": 1500,
+        "plan_max_chunk_seconds": 1200,
     },
     "gpt-transcribe": {
         "deployment_env": "AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT",
         "diarization": False,
         "response_format": "json",
         "send_chunking_strategy": False,
+        "api_max_duration_seconds": None,
+        "plan_max_chunk_seconds": MAX_CHUNK_SECONDS,
         # Prompt guidance is opt-in and is omitted unless explicitly supplied.
     },
 }
 MAX_FILE_SIZE = 25 * 1024 * 1024
 TARGET_SIZE_BYTES = 20 * 1024 * 1024
 MIN_CHUNK_SECONDS = 60
-MAX_CHUNK_SECONDS = 1800
 MAX_SPLIT_ATTEMPTS = 3
 MANIFEST_SCHEMA_VERSION = 1
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -155,8 +159,12 @@ def azure_error_message(response: requests.Response) -> str:
             error = body.get("error")
             if isinstance(error, dict) and error.get("message"):
                 return str(error["message"])
+            if isinstance(error, dict) and error.get("detail"):
+                return str(error["detail"])
             if body.get("message"):
                 return str(body["message"])
+            if body.get("detail"):
+                return str(body["detail"])
     except ValueError:
         pass
     return response.text.strip()[:2000] or "Azureからエラー詳細が返されませんでした。"
@@ -178,6 +186,13 @@ def raise_for_http_error(
         )
     elif status == 429:
         guidance = "レート制限またはクォータを確認し、時間を置いて再試行してください。"
+    elif status == 400 and "audio duration" in detail.lower() and (
+        "longer than" in detail.lower() or "maximum" in detail.lower()
+    ):
+        guidance = (
+            "モデルの音声時間上限を確認し、--auto-split による分割と"
+            "ffprobeで実測したchunk長を確認してください。"
+        )
     elif 400 <= status < 500:
         guidance = (
             "endpoint形式、api-version、deployment設定、model/form項目を確認してください。"
@@ -246,7 +261,8 @@ def probe_duration(path: Path) -> float:
 
 
 def plan_chunk_seconds(
-    size_bytes: int, duration_seconds: float, target_size_bytes: int
+    size_bytes: int, duration_seconds: float, target_size_bytes: int,
+    model: str = DEFAULT_MODEL,
 ) -> int:
     """Plan a time-based chunk length from the effective bytes per second."""
     if duration_seconds <= 0:
@@ -255,7 +271,7 @@ def plan_chunk_seconds(
     if bytes_per_second <= 0:
         raise TranscriptionError("入力ファイルサイズが不正です。")
     planned = math.floor(target_size_bytes / bytes_per_second)
-    return max(MIN_CHUNK_SECONDS, min(MAX_CHUNK_SECONDS, planned))
+    return max(MIN_CHUNK_SECONDS, min(MODEL_INFO[model]["plan_max_chunk_seconds"], planned))
 
 
 def _chunk_pattern(chunk_dir: Path, stem: str, ext: str) -> Path:
@@ -450,26 +466,41 @@ def build_chunks(
     command: list[str] = []
     chunk_seconds = 0
     successful_attempt = 0
+    api_max_duration = MODEL_INFO[model]["api_max_duration_seconds"]
+    retry_max_seconds = MODEL_INFO[model]["plan_max_chunk_seconds"]
     for attempt in range(1, MAX_SPLIT_ATTEMPTS + 1):
-        chunk_seconds = plan_chunk_seconds(source_size, duration, effective_target)
+        chunk_seconds = min(
+            retry_max_seconds,
+            plan_chunk_seconds(source_size, duration, effective_target, model),
+        )
         chunks, command = _run_split_audio(
             source, chunk_dir, stem, ext, chunk_seconds
         )
-        if all(path.stat().st_size <= MAX_FILE_SIZE for path in chunks):
+        chunk_durations = [probe_duration(path) for path in chunks]
+        oversized = any(path.stat().st_size > MAX_FILE_SIZE for path in chunks)
+        overlong = api_max_duration is not None and any(
+            item > api_max_duration for item in chunk_durations
+        )
+        if not oversized and not overlong:
             successful_attempt = attempt
             break
         effective_target = int(effective_target * 0.8)
+        if overlong:
+            retry_max_seconds = max(MIN_CHUNK_SECONDS, int(chunk_seconds * 0.8))
     else:
+        limit_detail = (
+            f"またはモデルの音声時間上限（{api_max_duration}秒）"
+            if api_max_duration is not None else ""
+        )
         raise TranscriptionError(
-            f"{MAX_SPLIT_ATTEMPTS}回分割しても25MBを超えるchunkが残りました。"
+            f"{MAX_SPLIT_ATTEMPTS}回分割してもchunkが25MB{limit_detail}を超えています。"
             "音声を手動で事前変換または分割してください。"
         )
 
     chunk_entries: list[dict[str, Any]] = []
     offset = 0.0
-    for index, audio_path in enumerate(chunks, start=1):
+    for index, (audio_path, chunk_duration) in enumerate(zip(chunks, chunk_durations), start=1):
         chunk_id = f"c{index:03d}"
-        chunk_duration = probe_duration(audio_path)
         raw_path = chunk_dir / f"{stem}.{chunk_id}.raw.json"
         chunk_entries.append(
             {
@@ -518,6 +549,8 @@ def build_chunks(
             "codec": "copy",
             "target_size_bytes": effective_target,
             "max_size_bytes": MAX_FILE_SIZE,
+            "max_duration_seconds": api_max_duration,
+            "plan_max_chunk_seconds": MODEL_INFO[model]["plan_max_chunk_seconds"],
             "chunk_seconds": chunk_seconds,
             "attempt": successful_attempt,
             "chunk_dir": os.path.relpath(chunk_dir, output_dir),
@@ -1247,6 +1280,17 @@ def run_long_audio(
                     f"({manifest_model})と指定モデル({model})が一致しません。"
                     "同じモデルで再実行するか、別の --output-dir を指定してください。"
                 )
+            api_max_duration = MODEL_INFO[model]["api_max_duration_seconds"]
+            if api_max_duration is not None:
+                for chunk in manifest.get("chunks", []):
+                    chunk_duration = _as_float(chunk.get("duration_seconds"))
+                    if chunk.get("status") != "done" and chunk_duration > api_max_duration:
+                        raise TranscriptionError(
+                            f"既存manifestの未完了chunk {chunk.get('id')} は"
+                            f"{chunk_duration:g}秒で、モデルの上限{api_max_duration}秒を超えています。"
+                            "新しい --output-dir を指定して再実行してください。"
+                            "既存の成功済みchunk・raw JSON・manifestは残ります。"
+                        )
         else:
             manifest = build_chunks(source, output_dir, target_size_bytes, language, model)
             save_manifest(manifest_path, manifest)
@@ -1493,7 +1537,13 @@ def main(argv: list[str] | None = None) -> int:
                 "検証されていません。"
             )
         size = args.input_file.stat().st_size
-        if args.auto_split and size > MAX_FILE_SIZE:
+        duration_split = (
+            args.auto_split
+            and size <= MAX_FILE_SIZE
+            and MODEL_INFO[args.model]["api_max_duration_seconds"] is not None
+            and probe_duration(args.input_file) > MODEL_INFO[args.model]["plan_max_chunk_seconds"]
+        )
+        if args.auto_split and (size > MAX_FILE_SIZE or duration_split):
             destination = args.output_dir if args.output_dir is not None else Path.cwd()
             config = None if args.split_only else load_config(args.model)
             result = run_long_audio(
@@ -1512,7 +1562,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Markdown: {markdown_path}")
             return 0
         if args.auto_split:
-            print("入力ファイルは25MB以下のため分割は不要です。")
+            api_max_duration = MODEL_INFO[args.model]["api_max_duration_seconds"]
+            if api_max_duration is None:
+                print("入力ファイルは25MB以下のため分割は不要です。")
+            else:
+                plan_max_chunk_seconds = MODEL_INFO[args.model]["plan_max_chunk_seconds"]
+                print(
+                    f"入力ファイルは25MB以下かつ{plan_max_chunk_seconds}秒以下のため分割は不要です。"
+                )
             if args.split_only:
                 return 0
 

@@ -46,7 +46,7 @@ These post-processing operations never change the raw JSON or original `*.transc
 | Option | Purpose | Default |
 | --- | --- | --- |
 | `--output-dir OUTPUT_DIR` | Select the output directory | Current working directory at invocation |
-| `--auto-split` | Explicitly split and process audio over 25 MB | Disabled |
+| `--auto-split` | Split audio over 25 MB, or diarized audio over 1200 seconds even when smaller | Disabled |
 | `--target-size-mb TARGET_SIZE_MB` | Set the target chunk size; requires `--auto-split` | `20` |
 | `--split-only` | Only split and create a manifest, without an API request; requires `--auto-split` | Disabled |
 | `--language LANG` | Set a lowercase two-letter ISO 639-1 input language code | `ja` |
@@ -57,7 +57,7 @@ These post-processing operations never change the raw JSON or original `*.transc
 | `gpt-4o-transcribe-diarize` | Yes | Speaker-aware transcription; Japanese is the primary validated use, and English has also been tested with real audio |
 | `gpt-transcribe` | No | Multilingual original-language transcription |
 
-With input at or below 25 MB, `--auto-split` retains the existing single-file path. With `--split-only` too, it exits without calling the API.
+For `gpt-4o-transcribe-diarize`, `--auto-split` also splits input at or below 25 MB when ffprobe measures more than 1200 seconds. The planned chunk length is at most 1200 seconds, and each generated chunk must measure at most 1500 seconds before upload. Shorter input retains the single-file path; with `--split-only` it exits without calling the API. Without `--auto-split`, input at or below 25 MB retains the single-file path. No duration limit is assumed for `gpt-transcribe`; its existing 1800-second planning clamp remains.
 
 `--language` is an input-language hint, not an output-language lock. `gpt-transcribe` requires a separate Azure deployment configured as `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` and does not provide speaker diarization.
 

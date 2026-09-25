@@ -4,7 +4,11 @@ All notable changes to this repository will be documented in this file.
 
 The project follows [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [1.4.0] - 2026-09-25
+
+### Fixed
+
+- Plan diarized chunks at no more than 1200 seconds and verify their ffprobe durations against the 1500-second API limit before upload; split smaller long inputs under `--auto-split`, preserve overlong unfinished manifests, clarify duration-limit HTTP 400 errors, and report both size and planned duration when no split is needed.
 
 ### Added
 

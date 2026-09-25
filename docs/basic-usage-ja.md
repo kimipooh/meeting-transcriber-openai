@@ -46,7 +46,7 @@ python transcribe.py meeting.raw.json --speaker-map meeting.speakers.txt
 | Option | 用途 | Default |
 | --- | --- | --- |
 | `--output-dir OUTPUT_DIR` | 出力先を指定する | 実行時のカレントディレクトリ |
-| `--auto-split` | 25 MB 超の音声を明示的に分割して処理する | 無効 |
+| `--auto-split` | 25 MB 超、または話者分離モデルで1200秒超の音声を分割して処理する | 無効 |
 | `--target-size-mb TARGET_SIZE_MB` | 分割 chunk の目標サイズを指定する。`--auto-split` が必要 | `20` |
 | `--split-only` | 分割と manifest 作成のみを行い、API 送信しない。`--auto-split` が必要 | 無効 |
 | `--language LANG` | 小文字2文字の ISO 639-1 入力言語コードを指定する | `ja` |
@@ -57,7 +57,7 @@ python transcribe.py meeting.raw.json --speaker-map meeting.speakers.txt
 | `gpt-4o-transcribe-diarize` | あり | 話者分離が必要な文字起こし。日本語を主な検証対象とし、英語も実音声で確認済み |
 | `gpt-transcribe` | なし | 多言語の原言語文字起こし |
 
-`--auto-split` を 25 MB 以下の入力に指定しても分割せず、従来の単一ファイル経路を使います。`--split-only` も同時に指定した場合は API を呼ばずに終了します。
+`gpt-4o-transcribe-diarize` では、25 MB 以下でも ffprobe 実測で1200秒を超える入力は `--auto-split` により分割します。計画するchunk長は最大1200秒、送信前の各chunkの実測上限は1500秒です。短い入力は従来の単一ファイル経路を使い、`--split-only` も指定すると API を呼ばずに終了します。`--auto-split` なしで25 MB以下の場合も単一ファイル経路を維持します。`gpt-transcribe` の時間上限は未確認であり、従来の計画上限1800秒を維持します。
 
 `--language` は入力言語のヒントであり、出力言語を固定しません。`gpt-transcribe` には別の Azure deployment と `AZURE_FOUNDRY_TRANSCRIBE_DEPLOYMENT` の設定が必要で、話者分離には対応しません。
 
